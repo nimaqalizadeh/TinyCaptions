@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import type {
-  AppSettings,
-  AudioSourceInfo,
-  ShortcutSettings,
+import {
+  MAX_FONT_SIZE,
+  MIN_FONT_SIZE,
+  type AppSettings,
+  type AudioSourceInfo,
+  type ShortcutSettings,
 } from "../bridge/types";
 
 export const MAX_CONTEXT_WORDS = 64;
@@ -243,8 +245,8 @@ export function SettingsDrawer({
             aria-label="Font Size"
             type="range"
             className="settings-range"
-            min={12}
-            max={36}
+            min={MIN_FONT_SIZE}
+            max={MAX_FONT_SIZE}
             step={1}
             value={settings.fontSize}
             onChange={(e) =>

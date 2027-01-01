@@ -73,6 +73,9 @@ export interface AppSettings {
 
 export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
 export const DEFAULT_ARCHIVE_DIR = "~/Documents/TinyCaptions";
+export const MIN_FONT_SIZE = 10;
+export const MAX_FONT_SIZE = 48;
+export const FONT_SIZE_STEP = 2;
 
 export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   toggleSession: "CommandOrControl+Shift+L",
@@ -89,7 +92,7 @@ export const DEFAULT_VIEW_MODE_BOUNDS: ViewModeBounds = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   remoteSource: DEFAULT_REMOTE_SOURCE,
-  localSourceEnabled: false,
+  localSourceEnabled: true,
   localSource: null,
   showYouInCompactBar: true,
   contextWords: [],

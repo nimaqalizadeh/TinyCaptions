@@ -23,7 +23,9 @@ describe("Caption Overlay Settings", () => {
       expect(overlay.style.backgroundColor).toBe("rgba(15, 18, 24, 0.7)");
     });
 
-    const captionText = screen.getByText(/ready/i);
+    const captionText = within(
+      screen.getByLabelText("Others live captions")
+    ).getByText(/ready/i);
     expect(captionText.style.fontSize).toBe("24px");
   });
 
@@ -114,14 +116,17 @@ describe("Caption Overlay Settings", () => {
 
     await user.click(screen.getByRole("button", { name: /settings/i }));
 
-    const fontSlider = screen.getByLabelText(/font size/i);
+    const drawer = screen.getByRole("region", { name: /settings/i });
+    const fontSlider = within(drawer).getByLabelText(/font size/i);
     fireEvent.change(fontSlider, { target: { value: "26" } });
 
     const opacitySlider = screen.getByLabelText(/background opacity/i);
     fireEvent.change(opacitySlider, { target: { value: "0.64" } });
 
     const overlay = screen.getByRole("region", { name: /caption overlay/i });
-    const captionText = screen.getByText(/ready/i);
+    const captionText = within(
+      screen.getByLabelText("Others live captions")
+    ).getByText(/ready/i);
 
     await waitFor(() => {
       expect(captionText.style.fontSize).toBe("26px");
@@ -147,7 +152,11 @@ describe("Caption Overlay Settings", () => {
     await user.click(screen.getByRole("button", { name: /settings/i }));
 
     const enableLocalToggle = screen.getByLabelText(/enable local source/i);
+    expect(enableLocalToggle).toBeChecked();
+
+    await user.click(enableLocalToggle);
     expect(enableLocalToggle).not.toBeChecked();
+    expect(bridge.settings.localSourceEnabled).toBe(false);
 
     await user.click(enableLocalToggle);
     expect(enableLocalToggle).toBeChecked();
@@ -198,5 +207,23 @@ describe("Caption Overlay Settings", () => {
     });
 
     expect(contextInput).toHaveValue("TinyASR, BlackHole");
+  });
+
+  it("adjusts font size directly from the Caption Overlay A- and A+ buttons", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    const othersSlot = screen.getByLabelText("Others live captions");
+    const captionText = othersSlot.querySelector(".caption-text") as HTMLElement;
+    expect(captionText).toHaveStyle({ fontSize: "18px" });
+
+    await user.click(screen.getByRole("button", { name: /increase font size/i }));
+    expect(captionText).toHaveStyle({ fontSize: "20px" });
+    expect(bridge.settings.fontSize).toBe(20);
+
+    await user.click(screen.getByRole("button", { name: /decrease font size/i }));
+    expect(captionText).toHaveStyle({ fontSize: "18px" });
+    expect(bridge.settings.fontSize).toBe(18);
   });
 });

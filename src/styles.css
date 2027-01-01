@@ -28,10 +28,18 @@ body,
 
 .overlay-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
+  flex-shrink: 0;
   cursor: grab;
+}
+
+.caption-overlay.transcript-sidebar .overlay-header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
 .overlay-header:active {
@@ -41,8 +49,11 @@ body,
 .status-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-width: 0;
+  max-width: 100%;
+  flex-shrink: 0;
 }
 
 .status-badge {
@@ -131,7 +142,8 @@ body,
 .lock-banner {
   font-size: 11px;
   color: #fde68a;
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.25;
 }
 
 .caption-overlay.mini-pill {

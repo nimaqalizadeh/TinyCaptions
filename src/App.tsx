@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BackendBridge } from "./bridge/BackendBridge";
 import {
   DEFAULT_SETTINGS,
+  FONT_SIZE_STEP,
+  MAX_FONT_SIZE,
+  MIN_FONT_SIZE,
   type AppSettings,
   type AudioLevelPayload,
   type AudioSourceInfo,
@@ -375,6 +378,18 @@ export function App({ bridge }: AppProps) {
     });
   }
 
+  function handleAdjustFontSize(delta: number) {
+    const nextFontSize = Math.max(
+      MIN_FONT_SIZE,
+      Math.min(MAX_FONT_SIZE, settings.fontSize + delta)
+    );
+    if (nextFontSize === settings.fontSize) return;
+    handleUpdateSettings({
+      ...settings,
+      fontSize: nextFontSize,
+    });
+  }
+
   const statusLabel =
     status.state === "listening"
       ? "Listening"
@@ -564,6 +579,29 @@ export function App({ bridge }: AppProps) {
               {settings.showYouInCompactBar ? "Hide You" : "Show You"}
             </button>
           ) : null}
+
+          <div className="toolbar-group" role="group" aria-label="Text Size Controls">
+            <button
+              type="button"
+              className="overlay-button snap-button"
+              aria-label="Decrease font size"
+              title={`Decrease font size (${settings.fontSize}px)`}
+              disabled={settings.fontSize <= MIN_FONT_SIZE}
+              onClick={() => handleAdjustFontSize(-FONT_SIZE_STEP)}
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              className="overlay-button snap-button"
+              aria-label="Increase font size"
+              title={`Increase font size (${settings.fontSize}px)`}
+              disabled={settings.fontSize >= MAX_FONT_SIZE}
+              onClick={() => handleAdjustFontSize(FONT_SIZE_STEP)}
+            >
+              A+
+            </button>
+          </div>
 
           <button
             type="button"

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const DEFAULT_FONT_SIZE: u32 = 18;
-pub const MIN_FONT_SIZE: u32 = 12;
-pub const MAX_FONT_SIZE: u32 = 36;
+pub const MIN_FONT_SIZE: u32 = 10;
+pub const MAX_FONT_SIZE: u32 = 48;
 
 pub const DEFAULT_BACKGROUND_OPACITY: f32 = 0.86;
 pub const MIN_BACKGROUND_OPACITY: f32 = 0.2;
@@ -180,7 +180,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             remote_source: DEFAULT_REMOTE_SOURCE.to_string(),
-            local_source_enabled: false,
+            local_source_enabled: true,
             local_source: None,
             show_you_in_compact_bar: true,
             context_words: Vec::new(),

@@ -76,7 +76,7 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
     let store = SettingsStore::load_or_default(path.clone());
     let initial = store.get();
     assert_eq!(initial.remote_source, DEFAULT_REMOTE_SOURCE);
-    assert!(!initial.local_source_enabled);
+    assert!(initial.local_source_enabled);
     assert_eq!(initial.local_source, None);
     assert!(initial.show_you_in_compact_bar);
     assert!(initial.context_words.is_empty());
