@@ -40,6 +40,9 @@ export function SettingsDrawer({
   const hasSelectedRemote = audioSources.some(
     (s) => s.name === settings.remoteSource
   );
+  const hasSelectedLocal =
+    !settings.localSource ||
+    audioSources.some((s) => s.name === settings.localSource);
 
   function handleContextWordsChange(raw: string) {
     setContextText(raw);
@@ -105,6 +108,66 @@ export function SettingsDrawer({
             Refresh
           </button>
         </div>
+      </div>
+
+      <div className="settings-field">
+        <label className="settings-checkbox-row">
+          <input
+            type="checkbox"
+            aria-label="Enable Local Source"
+            checked={settings.localSourceEnabled}
+            onChange={(e) =>
+              onUpdateSettings({
+                ...settings,
+                localSourceEnabled: e.target.checked,
+              })
+            }
+          />
+          <span className="settings-label">Enable Local Source (You)</span>
+        </label>
+        <label htmlFor="local-source-select" className="settings-label">
+          Local Source
+        </label>
+        <select
+          id="local-source-select"
+          aria-label="Local Source"
+          className="settings-select"
+          disabled={!settings.localSourceEnabled}
+          value={settings.localSource ?? ""}
+          onChange={(e) =>
+            onUpdateSettings({
+              ...settings,
+              localSource: e.target.value ? e.target.value : null,
+            })
+          }
+        >
+          <option value="">System Default (non-loopback)</option>
+          {!hasSelectedLocal && settings.localSource ? (
+            <option value={settings.localSource}>
+              {settings.localSource} (unavailable)
+            </option>
+          ) : null}
+          {audioSources.map((source) => (
+            <option key={source.name} value={source.name}>
+              {source.name}
+              {source.isDefault ? " (Default)" : ""}
+            </option>
+          ))}
+        </select>
+        <label className="settings-checkbox-row">
+          <input
+            type="checkbox"
+            aria-label="Show You in Compact Bar"
+            checked={settings.showYouInCompactBar}
+            onChange={(e) =>
+              onUpdateSettings({
+                ...settings,
+                showYouInCompactBar: e.target.checked,
+              })
+            }
+          />
+          <span className="settings-label">Show You in Compact Bar</span>
+        </label>
       </div>
 
       <div className="settings-field">

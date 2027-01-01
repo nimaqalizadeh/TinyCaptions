@@ -86,6 +86,8 @@ fn start_session(
     app: AppHandle,
     state: State<'_, AppState>,
     remote_source: Option<String>,
+    local_source_enabled: Option<bool>,
+    local_source: Option<String>,
     context_words: Option<Vec<String>>,
 ) -> Result<SessionStatusPayload, String> {
     let persisted = state.settings.get();
@@ -94,6 +96,8 @@ fn start_session(
     state.controller.start_session(
         StartSessionRequest {
             remote_source: remote_source.or(Some(persisted.remote_source)),
+            local_source_enabled: local_source_enabled.unwrap_or(persisted.local_source_enabled),
+            local_source: local_source.or(persisted.local_source),
             context_words: context_words.unwrap_or(persisted.context_words),
         },
         Arc::new(move |payload| {

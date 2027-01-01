@@ -1,13 +1,15 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
+import { DEFAULT_SETTINGS } from "../bridge/types";
 
 describe("Caption Overlay Settings", () => {
   it("restores persisted font size and background opacity on launch", async () => {
     const bridge = new FakeBackendBridge();
     bridge.settings = {
+      ...DEFAULT_SETTINGS,
       remoteSource: "USB Audio Device",
       contextWords: ["TinyCaptions", "BlackHole"],
       fontSize: 24,
@@ -56,7 +58,9 @@ describe("Caption Overlay Settings", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("option", { name: /wired hands-free headset/i })
+        within(remoteSelect).getByRole("option", {
+          name: /wired hands-free headset/i,
+        })
       ).toBeInTheDocument();
     });
 
@@ -126,5 +130,50 @@ describe("Caption Overlay Settings", () => {
 
     expect(bridge.settings.fontSize).toBe(26);
     expect(bridge.settings.backgroundOpacity).toBe(0.64);
+  });
+
+  it("configures Local Source enable toggle, Local Source picker, and Show You in Compact Bar and passes them on Start Session", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    bridge.audioSources = [
+      { name: "BlackHole 2ch", isDefault: false },
+      { name: "Built-in Microphone", isDefault: false },
+      { name: "RODE NT-USB", isDefault: true },
+      { name: "Wired Hands-Free Headset", isDefault: false },
+    ];
+
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: /settings/i }));
+
+    const enableLocalToggle = screen.getByLabelText(/enable local source/i);
+    expect(enableLocalToggle).not.toBeChecked();
+
+    await user.click(enableLocalToggle);
+    expect(enableLocalToggle).toBeChecked();
+    expect(bridge.settings.localSourceEnabled).toBe(true);
+
+    const localSelect = screen.getByLabelText(/^local source$/i) as HTMLSelectElement;
+    expect(
+      screen.getByRole("option", { name: /system default/i })
+    ).toBeInTheDocument();
+
+    await user.selectOptions(localSelect, "RODE NT-USB");
+    expect(bridge.settings.localSource).toBe("RODE NT-USB");
+
+    const showYouToggle = screen.getByLabelText(/show you in compact bar/i);
+    expect(showYouToggle).toBeChecked();
+    await user.click(showYouToggle);
+    expect(showYouToggle).not.toBeChecked();
+    expect(bridge.settings.showYouInCompactBar).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: /start/i }));
+
+    expect(bridge.startCalls).toHaveLength(1);
+    expect(bridge.startCalls[0]).toMatchObject({
+      remoteSource: "BlackHole 2ch",
+      localSourceEnabled: true,
+      localSource: "RODE NT-USB",
+    });
   });
 });

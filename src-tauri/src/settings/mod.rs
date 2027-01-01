@@ -19,6 +19,9 @@ pub const MAX_CONTEXT_WORDS: usize = 64;
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub remote_source: String,
+    pub local_source_enabled: bool,
+    pub local_source: Option<String>,
+    pub show_you_in_compact_bar: bool,
     pub context_words: Vec<String>,
     pub font_size: u32,
     pub background_opacity: f32,
@@ -28,6 +31,9 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             remote_source: DEFAULT_REMOTE_SOURCE.to_string(),
+            local_source_enabled: false,
+            local_source: None,
+            show_you_in_compact_bar: true,
             context_words: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
@@ -43,6 +49,17 @@ impl AppSettings {
         } else {
             trimmed_remote.to_string()
         };
+
+        self.local_source = self
+            .local_source
+            .and_then(|s| {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            });
 
         self.context_words = sanitize_context_words(&self.context_words);
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);

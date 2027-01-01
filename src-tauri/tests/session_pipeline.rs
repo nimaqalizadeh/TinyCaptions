@@ -55,6 +55,7 @@ impl AudioDeviceProvider for FakeAudioDeviceProvider {
         &self,
         source_name: &str,
         on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        _on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String> {
         if !self.sources.iter().any(|s| s.name == source_name) {
             return Err(format!("Audio Source not found: {source_name}"));
