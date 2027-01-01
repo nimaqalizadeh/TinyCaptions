@@ -53,6 +53,41 @@ pub fn expand_archive_dir(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+pub const DEFAULT_SHORTCUT_TOGGLE_SESSION: &str = "CommandOrControl+Shift+L";
+pub const DEFAULT_SHORTCUT_TOGGLE_OVERLAY: &str = "CommandOrControl+Shift+H";
+pub const DEFAULT_SHORTCUT_TOGGLE_MINI_PILL: &str = "CommandOrControl+Shift+M";
+pub const DEFAULT_SHORTCUT_UNLOCK_CLICK_THROUGH: &str = "CommandOrControl+Shift+U";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutSettings {
+    pub toggle_session: String,
+    pub toggle_overlay: String,
+    pub toggle_mini_pill: String,
+    pub unlock_click_through: String,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            toggle_session: DEFAULT_SHORTCUT_TOGGLE_SESSION.to_string(),
+            toggle_overlay: DEFAULT_SHORTCUT_TOGGLE_OVERLAY.to_string(),
+            toggle_mini_pill: DEFAULT_SHORTCUT_TOGGLE_MINI_PILL.to_string(),
+            unlock_click_through: DEFAULT_SHORTCUT_UNLOCK_CLICK_THROUGH.to_string(),
+        }
+    }
+}
+
+impl ShortcutSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.toggle_session = self.toggle_session.trim().to_string();
+        self.toggle_overlay = self.toggle_overlay.trim().to_string();
+        self.toggle_mini_pill = self.toggle_mini_pill.trim().to_string();
+        self.unlock_click_through = self.unlock_click_through.trim().to_string();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ViewMode {
@@ -134,6 +169,7 @@ pub struct AppSettings {
     pub view_mode_bounds: ViewModeBounds,
     pub archive_dir: String,
     pub save_audio_wav: bool,
+    pub shortcuts: ShortcutSettings,
 }
 
 impl Default for AppSettings {
@@ -153,6 +189,7 @@ impl Default for AppSettings {
             view_mode_bounds: ViewModeBounds::default(),
             archive_dir: default_archive_dir(),
             save_audio_wav: true,
+            shortcuts: ShortcutSettings::default(),
         }
     }
 }
@@ -191,6 +228,7 @@ impl AppSettings {
         } else {
             trimmed_archive.to_string()
         };
+        self.shortcuts = self.shortcuts.sanitized();
         self
     }
 }

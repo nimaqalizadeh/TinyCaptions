@@ -305,6 +305,20 @@ body,
   padding: 5px 8px;
 }
 
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.settings-error {
+  margin: 0;
+  font-size: 11px;
+  color: #fca5a5;
+}
+
 .settings-textarea {
   resize: vertical;
   min-height: 44px;

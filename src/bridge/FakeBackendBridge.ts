@@ -5,6 +5,7 @@ import {
   type AudioSourceInfo,
   type SessionArchiveInfo,
   type SessionStatusPayload,
+  type ShortcutSettings,
   type SidebarDock,
   type SnapPreset,
   type StartSessionOptions,
@@ -28,6 +29,7 @@ function cloneSettings(settings: AppSettings): AppSettings {
         ? { ...settings.viewModeBounds.miniPill }
         : null,
     },
+    shortcuts: { ...settings.shortcuts },
   };
 }
 
@@ -39,10 +41,12 @@ export class FakeBackendBridge implements BackendBridge {
   public settings: AppSettings = cloneSettings(DEFAULT_SETTINGS);
   public listAudioSourcesCalls = 0;
   public updateSettingsCalls: AppSettings[] = [];
+  public updateShortcutsCalls: ShortcutSettings[] = [];
   public setViewModeCalls: ViewMode[] = [];
   public snapWindowCalls: SnapPreset[] = [];
   public setSidebarDockCalls: SidebarDock[] = [];
   public setClickThroughCalls: boolean[] = [];
+  public setOverlayVisibleCalls: boolean[] = [];
   public setContentProtectedCalls: boolean[] = [];
   public startCalls: Array<StartSessionOptions | undefined> = [];
   public stopCalls = 0;
@@ -50,7 +54,9 @@ export class FakeBackendBridge implements BackendBridge {
   public copiedTexts: string[] = [];
   public nextStopArchive: SessionArchiveInfo | null = null;
   public startError: string | null = null;
+  public updateShortcutsError: string | null = null;
   public clickThrough = false;
+  public overlayVisible = true;
 
   private status: SessionStatusPayload = {
     state: "idle",
@@ -64,6 +70,9 @@ export class FakeBackendBridge implements BackendBridge {
   >();
   private statusHandlers = new Set<(payload: SessionStatusPayload) => void>();
   private clickThroughHandlers = new Set<(locked: boolean) => void>();
+  private settingsHandlers = new Set<(settings: AppSettings) => void>();
+  private overlayVisibilityHandlers = new Set<(visible: boolean) => void>();
+  private openSettingsHandlers = new Set<() => void>();
 
   async listAudioSources(): Promise<AudioSourceInfo[]> {
     this.listAudioSourcesCalls += 1;
@@ -79,6 +88,28 @@ export class FakeBackendBridge implements BackendBridge {
     this.settings = saved;
     this.updateSettingsCalls.push(cloneSettings(saved));
     return cloneSettings(saved);
+  }
+
+  async updateShortcuts(shortcuts: ShortcutSettings): Promise<AppSettings> {
+    this.updateShortcutsCalls.push({ ...shortcuts });
+    if (this.updateShortcutsError) {
+      throw new Error(this.updateShortcutsError);
+    }
+    this.settings = cloneSettings({
+      ...this.settings,
+      shortcuts: { ...shortcuts },
+    });
+    this.emitSettingsChanged(this.settings);
+    return cloneSettings(this.settings);
+  }
+
+  async onSettingsChanged(
+    handler: (settings: AppSettings) => void
+  ): Promise<UnlistenFn> {
+    this.settingsHandlers.add(handler);
+    return () => {
+      this.settingsHandlers.delete(handler);
+    };
   }
 
   async setViewMode(viewMode: ViewMode): Promise<AppSettings> {
@@ -116,6 +147,29 @@ export class FakeBackendBridge implements BackendBridge {
     this.clickThroughHandlers.add(handler);
     return () => {
       this.clickThroughHandlers.delete(handler);
+    };
+  }
+
+  async setOverlayVisible(visible: boolean): Promise<boolean> {
+    this.setOverlayVisibleCalls.push(visible);
+    this.overlayVisible = visible;
+    this.emitOverlayVisibilityChanged(visible);
+    return visible;
+  }
+
+  async onOverlayVisibilityChanged(
+    handler: (visible: boolean) => void
+  ): Promise<UnlistenFn> {
+    this.overlayVisibilityHandlers.add(handler);
+    return () => {
+      this.overlayVisibilityHandlers.delete(handler);
+    };
+  }
+
+  async onOpenSettingsRequested(handler: () => void): Promise<UnlistenFn> {
+    this.openSettingsHandlers.add(handler);
+    return () => {
+      this.openSettingsHandlers.delete(handler);
     };
   }
 
@@ -211,6 +265,26 @@ export class FakeBackendBridge implements BackendBridge {
     this.clickThrough = locked;
     for (const handler of this.clickThroughHandlers) {
       handler(locked);
+    }
+  }
+
+  emitSettingsChanged(settings: AppSettings): void {
+    this.settings = cloneSettings(settings);
+    for (const handler of this.settingsHandlers) {
+      handler(cloneSettings(this.settings));
+    }
+  }
+
+  emitOverlayVisibilityChanged(visible: boolean): void {
+    this.overlayVisible = visible;
+    for (const handler of this.overlayVisibilityHandlers) {
+      handler(visible);
+    }
+  }
+
+  emitOpenSettingsRequested(): void {
+    for (const handler of this.openSettingsHandlers) {
+      handler();
     }
   }
 }

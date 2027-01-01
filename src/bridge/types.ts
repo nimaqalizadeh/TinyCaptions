@@ -46,6 +46,13 @@ export interface SessionArchiveInfo {
   audioPath: string | null;
 }
 
+export interface ShortcutSettings {
+  toggleSession: string;
+  toggleOverlay: string;
+  toggleMiniPill: string;
+  unlockClickThrough: string;
+}
+
 export interface AppSettings {
   remoteSource: string;
   localSourceEnabled: boolean;
@@ -61,10 +68,18 @@ export interface AppSettings {
   viewModeBounds: ViewModeBounds;
   archiveDir: string;
   saveAudioWav: boolean;
+  shortcuts: ShortcutSettings;
 }
 
 export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
 export const DEFAULT_ARCHIVE_DIR = "~/Documents/TinyCaptions";
+
+export const DEFAULT_SHORTCUTS: ShortcutSettings = {
+  toggleSession: "CommandOrControl+Shift+L",
+  toggleOverlay: "CommandOrControl+Shift+H",
+  toggleMiniPill: "CommandOrControl+Shift+M",
+  unlockClickThrough: "CommandOrControl+Shift+U",
+};
 
 export const DEFAULT_VIEW_MODE_BOUNDS: ViewModeBounds = {
   compactBar: null,
@@ -87,6 +102,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   viewModeBounds: { ...DEFAULT_VIEW_MODE_BOUNDS },
   archiveDir: DEFAULT_ARCHIVE_DIR,
   saveAudioWav: true,
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 export interface SessionStatusPayload {

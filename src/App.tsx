@@ -5,6 +5,7 @@ import {
   type AppSettings,
   type AudioSourceInfo,
   type SessionStatusPayload,
+  type ShortcutSettings,
   type SidebarDock,
   type SnapPreset,
   type TranscriptTurn,
@@ -46,9 +47,20 @@ export function App({ bridge }: AppProps) {
   const [youLive, setYouLive] = useState("");
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [clickThrough, setClickThrough] = useState(false);
+  const [overlayVisible, setOverlayVisible] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+
+  const refreshAudioSources = useCallback(async () => {
+    setRefreshingSources(true);
+    try {
+      const sources = await bridge.listAudioSources();
+      setAudioSources(sources);
+    } finally {
+      setRefreshingSources(false);
+    }
+  }, [bridge]);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +74,31 @@ export function App({ bridge }: AppProps) {
         }
       }
     });
+
+    void bridge
+      .onSettingsChanged((nextSettings) => {
+        if (active) {
+          setSettings((prev) => {
+            if (
+              nextSettings.viewMode === "miniPill" &&
+              prev.viewMode !== "miniPill"
+            ) {
+              setPreviousViewMode(prev.viewMode);
+              setSettingsOpen(false);
+            } else if (nextSettings.viewMode !== "miniPill") {
+              setPreviousViewMode(nextSettings.viewMode);
+            }
+            return nextSettings;
+          });
+        }
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlisteners.push(unlisten);
+        } else {
+          unlisten();
+        }
+      });
 
     void bridge
       .onTranscriptUpdate((update) => {
@@ -107,6 +144,35 @@ export function App({ bridge }: AppProps) {
         }
       });
 
+    void bridge
+      .onOverlayVisibilityChanged((visible) => {
+        if (active) {
+          setOverlayVisible(visible);
+        }
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlisteners.push(unlisten);
+        } else {
+          unlisten();
+        }
+      });
+
+    void bridge
+      .onOpenSettingsRequested(() => {
+        if (active) {
+          setSettingsOpen(true);
+          void refreshAudioSources();
+        }
+      })
+      .then((unlisten) => {
+        if (active) {
+          unlisteners.push(unlisten);
+        } else {
+          unlisten();
+        }
+      });
+
     return () => {
       active = false;
       if (copiedTimerRef.current !== null) {
@@ -116,19 +182,9 @@ export function App({ bridge }: AppProps) {
         unlisten();
       }
     };
-  }, [bridge]);
+  }, [bridge, refreshAudioSources]);
 
   const isListening = status.state === "listening";
-
-  const refreshAudioSources = useCallback(async () => {
-    setRefreshingSources(true);
-    try {
-      const sources = await bridge.listAudioSources();
-      setAudioSources(sources);
-    } finally {
-      setRefreshingSources(false);
-    }
-  }, [bridge]);
 
   async function handleToggleSettings() {
     const nextOpen = !settingsOpen;
@@ -143,6 +199,11 @@ export function App({ bridge }: AppProps) {
     void bridge.updateSettings(next).then((saved) => {
       setSettings(saved);
     });
+  }
+
+  async function handleUpdateShortcuts(shortcuts: ShortcutSettings) {
+    const saved = await bridge.updateShortcuts(shortcuts);
+    setSettings(saved);
   }
 
   async function handleSwitchViewMode(nextMode: ViewMode) {
@@ -291,6 +352,7 @@ export function App({ bridge }: AppProps) {
         data-view-mode={settings.viewMode}
         data-sidebar-dock={settings.sidebarDock}
         data-locked={String(clickThrough)}
+        data-overlay-visible={String(overlayVisible)}
         style={{
           backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
         }}
@@ -324,6 +386,7 @@ export function App({ bridge }: AppProps) {
       data-view-mode={settings.viewMode}
       data-sidebar-dock={settings.sidebarDock}
       data-locked={String(clickThrough)}
+      data-overlay-visible={String(overlayVisible)}
       style={{
         backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
       }}
@@ -481,6 +544,7 @@ export function App({ bridge }: AppProps) {
           refreshingSources={refreshingSources}
           onRefreshSources={() => void refreshAudioSources()}
           onUpdateSettings={handleUpdateSettings}
+          onUpdateShortcuts={handleUpdateShortcuts}
           onToggleScreenShareProtection={(enabled) =>
             void handleToggleScreenShareProtection(enabled)
           }

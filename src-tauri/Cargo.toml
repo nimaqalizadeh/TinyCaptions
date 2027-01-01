@@ -18,8 +18,9 @@ cpal = "0.15"
 hound = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-global-shortcut = "2"
 tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "82df8aaa266baacd80f54f80459028dd24e55b31" }
 
 [profile.dev.package.tinyasr]

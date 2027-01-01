@@ -1,5 +1,9 @@
-import { useState } from "react";
-import type { AppSettings, AudioSourceInfo } from "../bridge/types";
+import { useEffect, useState } from "react";
+import type {
+  AppSettings,
+  AudioSourceInfo,
+  ShortcutSettings,
+} from "../bridge/types";
 
 export const MAX_CONTEXT_WORDS = 64;
 
@@ -22,6 +26,7 @@ export interface SettingsDrawerProps {
   refreshingSources: boolean;
   onRefreshSources: () => void;
   onUpdateSettings: (next: AppSettings) => void;
+  onUpdateShortcuts: (shortcuts: ShortcutSettings) => Promise<void>;
   onToggleScreenShareProtection: (enabled: boolean) => void;
   onClose: () => void;
 }
@@ -32,12 +37,27 @@ export function SettingsDrawer({
   refreshingSources,
   onRefreshSources,
   onUpdateSettings,
+  onUpdateShortcuts,
   onToggleScreenShareProtection,
   onClose,
 }: SettingsDrawerProps) {
   const [contextText, setContextText] = useState(() =>
     settings.contextWords.join(", ")
   );
+  const [shortcutDraft, setShortcutDraft] = useState<ShortcutSettings>(() => ({
+    ...settings.shortcuts,
+  }));
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [savingShortcuts, setSavingShortcuts] = useState(false);
+
+  useEffect(() => {
+    setShortcutDraft({ ...settings.shortcuts });
+  }, [
+    settings.shortcuts.toggleSession,
+    settings.shortcuts.toggleOverlay,
+    settings.shortcuts.toggleMiniPill,
+    settings.shortcuts.unlockClickThrough,
+  ]);
 
   const hasSelectedRemote = audioSources.some(
     (s) => s.name === settings.remoteSource
@@ -52,6 +72,19 @@ export function SettingsDrawer({
       ...settings,
       contextWords: parseContextWords(raw),
     });
+  }
+
+  async function handleApplyShortcuts() {
+    setSavingShortcuts(true);
+    setShortcutError(null);
+    try {
+      await onUpdateShortcuts(shortcutDraft);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setShortcutError(message);
+    } finally {
+      setSavingShortcuts(false);
+    }
   }
 
   return (
@@ -285,6 +318,112 @@ export function SettingsDrawer({
           />
           <span className="settings-label">Hide from Screen Share</span>
         </label>
+      </div>
+
+      <div className="settings-section">
+        <div className="settings-label-row">
+          <span className="settings-label">Global Keyboard Shortcuts</span>
+          <button
+            type="button"
+            className="overlay-button"
+            onClick={() => void handleApplyShortcuts()}
+            disabled={savingShortcuts}
+          >
+            Apply Shortcuts
+          </button>
+        </div>
+
+        <div className="settings-grid">
+          <div className="settings-field">
+            <label
+              htmlFor="shortcut-toggle-session"
+              className="settings-label"
+            >
+              Start/Stop Session Shortcut
+            </label>
+            <input
+              id="shortcut-toggle-session"
+              type="text"
+              className="settings-input"
+              value={shortcutDraft.toggleSession}
+              onChange={(e) =>
+                setShortcutDraft((prev) => ({
+                  ...prev,
+                  toggleSession: e.target.value,
+                }))
+              }
+            />
+          </div>
+
+          <div className="settings-field">
+            <label
+              htmlFor="shortcut-toggle-overlay"
+              className="settings-label"
+            >
+              Show/Hide Caption Overlay Shortcut
+            </label>
+            <input
+              id="shortcut-toggle-overlay"
+              type="text"
+              className="settings-input"
+              value={shortcutDraft.toggleOverlay}
+              onChange={(e) =>
+                setShortcutDraft((prev) => ({
+                  ...prev,
+                  toggleOverlay: e.target.value,
+                }))
+              }
+            />
+          </div>
+
+          <div className="settings-field">
+            <label
+              htmlFor="shortcut-toggle-mini-pill"
+              className="settings-label"
+            >
+              Toggle Mini Pill Shortcut
+            </label>
+            <input
+              id="shortcut-toggle-mini-pill"
+              type="text"
+              className="settings-input"
+              value={shortcutDraft.toggleMiniPill}
+              onChange={(e) =>
+                setShortcutDraft((prev) => ({
+                  ...prev,
+                  toggleMiniPill: e.target.value,
+                }))
+              }
+            />
+          </div>
+
+          <div className="settings-field">
+            <label
+              htmlFor="shortcut-unlock-click-through"
+              className="settings-label"
+            >
+              Unlock Click-Through Shortcut
+            </label>
+            <input
+              id="shortcut-unlock-click-through"
+              type="text"
+              className="settings-input"
+              value={shortcutDraft.unlockClickThrough}
+              onChange={(e) =>
+                setShortcutDraft((prev) => ({
+                  ...prev,
+                  unlockClickThrough: e.target.value,
+                }))
+              }
+            />
+          </div>
+        </div>
+
+        {shortcutError ? (
+          <p className="settings-error" role="alert">
+            {shortcutError}
+          </p>
+        ) : null}
       </div>
     </section>
   );

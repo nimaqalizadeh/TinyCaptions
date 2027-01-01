@@ -5,6 +5,7 @@ import type {
   AppSettings,
   AudioSourceInfo,
   SessionStatusPayload,
+  ShortcutSettings,
   SidebarDock,
   SnapPreset,
   StartSessionOptions,
@@ -16,11 +17,18 @@ import type {
 export const EVENT_TRANSCRIPT_UPDATE = "transcript-update";
 export const EVENT_SESSION_STATUS = "session-status";
 export const EVENT_CLICK_THROUGH_CHANGED = "click-through-changed";
+export const EVENT_SETTINGS_CHANGED = "settings-changed";
+export const EVENT_OVERLAY_VISIBILITY_CHANGED = "overlay-visibility-changed";
+export const EVENT_OPEN_SETTINGS_REQUESTED = "open-settings-requested";
 
 export interface BackendBridge {
   listAudioSources(): Promise<AudioSourceInfo[]>;
   getSettings(): Promise<AppSettings>;
   updateSettings(settings: AppSettings): Promise<AppSettings>;
+  updateShortcuts(shortcuts: ShortcutSettings): Promise<AppSettings>;
+  onSettingsChanged(
+    handler: (settings: AppSettings) => void
+  ): Promise<UnlistenFn>;
   setViewMode(viewMode: ViewMode): Promise<AppSettings>;
   snapWindow(preset: SnapPreset): Promise<AppSettings>;
   setSidebarDock(dock: SidebarDock): Promise<AppSettings>;
@@ -28,6 +36,11 @@ export interface BackendBridge {
   onClickThroughChanged(
     handler: (locked: boolean) => void
   ): Promise<UnlistenFn>;
+  setOverlayVisible(visible: boolean): Promise<boolean>;
+  onOverlayVisibilityChanged(
+    handler: (visible: boolean) => void
+  ): Promise<UnlistenFn>;
+  onOpenSettingsRequested(handler: () => void): Promise<UnlistenFn>;
   setContentProtected(enabled: boolean): Promise<AppSettings>;
   getSessionStatus(): Promise<SessionStatusPayload>;
   startSession(options?: StartSessionOptions): Promise<SessionStatusPayload>;
@@ -55,6 +68,18 @@ export class TauriBackendBridge implements BackendBridge {
     return invoke<AppSettings>("update_settings", { settings });
   }
 
+  async updateShortcuts(shortcuts: ShortcutSettings): Promise<AppSettings> {
+    return invoke<AppSettings>("update_shortcuts", { shortcuts });
+  }
+
+  async onSettingsChanged(
+    handler: (settings: AppSettings) => void
+  ): Promise<UnlistenFn> {
+    return listen<AppSettings>(EVENT_SETTINGS_CHANGED, (event) => {
+      handler(event.payload);
+    });
+  }
+
   async setViewMode(viewMode: ViewMode): Promise<AppSettings> {
     return invoke<AppSettings>("set_view_mode", { viewMode });
   }
@@ -76,6 +101,24 @@ export class TauriBackendBridge implements BackendBridge {
   ): Promise<UnlistenFn> {
     return listen<boolean>(EVENT_CLICK_THROUGH_CHANGED, (event) => {
       handler(event.payload);
+    });
+  }
+
+  async setOverlayVisible(visible: boolean): Promise<boolean> {
+    return invoke<boolean>("set_overlay_visible", { visible });
+  }
+
+  async onOverlayVisibilityChanged(
+    handler: (visible: boolean) => void
+  ): Promise<UnlistenFn> {
+    return listen<boolean>(EVENT_OVERLAY_VISIBILITY_CHANGED, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async onOpenSettingsRequested(handler: () => void): Promise<UnlistenFn> {
+    return listen(EVENT_OPEN_SETTINGS_REQUESTED, () => {
+      handler();
     });
   }
 
