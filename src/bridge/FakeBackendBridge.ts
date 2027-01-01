@@ -2,6 +2,7 @@ import type { BackendBridge } from "./BackendBridge";
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
+  type AudioLevelPayload,
   type AudioSourceInfo,
   type SessionArchiveInfo,
   type SessionStatusPayload,
@@ -69,6 +70,7 @@ export class FakeBackendBridge implements BackendBridge {
     (payload: TranscriptUpdatePayload) => void
   >();
   private statusHandlers = new Set<(payload: SessionStatusPayload) => void>();
+  private audioLevelHandlers = new Set<(payload: AudioLevelPayload) => void>();
   private clickThroughHandlers = new Set<(locked: boolean) => void>();
   private settingsHandlers = new Set<(settings: AppSettings) => void>();
   private overlayVisibilityHandlers = new Set<(visible: boolean) => void>();
@@ -240,6 +242,15 @@ export class FakeBackendBridge implements BackendBridge {
     };
   }
 
+  async onAudioLevel(
+    handler: (payload: AudioLevelPayload) => void
+  ): Promise<UnlistenFn> {
+    this.audioLevelHandlers.add(handler);
+    return () => {
+      this.audioLevelHandlers.delete(handler);
+    };
+  }
+
   async copyToClipboard(text: string): Promise<void> {
     this.copiedTexts.push(text);
   }
@@ -257,6 +268,12 @@ export class FakeBackendBridge implements BackendBridge {
   emitSessionStatus(payload: SessionStatusPayload): void {
     this.status = { ...payload };
     for (const handler of this.statusHandlers) {
+      handler({ ...payload });
+    }
+  }
+
+  emitAudioLevel(payload: AudioLevelPayload): void {
+    for (const handler of this.audioLevelHandlers) {
       handler({ ...payload });
     }
   }

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 use tinyasr::{Event, Models, Options, Session, Word, DEFAULT_BEAM};
 
 pub const LANGUAGE_EN: &str = "en";
@@ -101,11 +102,92 @@ pub struct TranscriptTurn {
 pub struct TranscriptUpdatePayload {
     pub others_live: String,
     pub you_live: String,
+    pub others_partial: String,
+    pub you_partial: String,
     pub turns: Vec<TranscriptTurn>,
+}
+
+pub fn sort_turns_chronologically(turns: &mut [TranscriptTurn]) {
+    turns.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.end.total_cmp(&b.end))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+pub fn recommended_asr_threads() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / 2).clamp(2, 6)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioLevelPayload {
+    pub others: f32,
+    pub you: f32,
 }
 
 pub type TranscriptCallback = Arc<dyn Fn(TranscriptUpdatePayload) + Send + Sync>;
 pub type StatusCallback = Arc<dyn Fn(SessionStatusPayload) + Send + Sync>;
+pub type AudioLevelCallback = Arc<dyn Fn(AudioLevelPayload) + Send + Sync>;
+
+const AUDIO_LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(80);
+
+struct AudioLevelTracker {
+    callback: AudioLevelCallback,
+    state: Mutex<(AudioLevelPayload, Option<Instant>)>,
+}
+
+impl AudioLevelTracker {
+    fn new(callback: AudioLevelCallback) -> Self {
+        Self {
+            callback,
+            state: Mutex::new((AudioLevelPayload::default(), None)),
+        }
+    }
+
+    fn update_from_pcm(&self, speaker: Speaker, pcm: &[f32]) {
+        if pcm.is_empty() {
+            return;
+        }
+        let sum_sq: f32 = pcm.iter().map(|s| s * s).sum();
+        let rms = (sum_sq / pcm.len() as f32).sqrt().clamp(0.0, 1.0);
+        let now = Instant::now();
+        let to_emit = {
+            let mut guard = self.state.lock().unwrap();
+            match speaker {
+                Speaker::Others => guard.0.others = rms,
+                Speaker::You => guard.0.you = rms,
+            }
+            let should_emit = match guard.1 {
+                None => true,
+                Some(prev) => now.duration_since(prev) >= AUDIO_LEVEL_EMIT_INTERVAL,
+            };
+            if should_emit {
+                guard.1 = Some(now);
+                Some(guard.0)
+            } else {
+                None
+            }
+        };
+        if let Some(payload) = to_emit {
+            (self.callback)(payload);
+        }
+    }
+
+    fn reset_and_emit(&self) {
+        let zero = AudioLevelPayload::default();
+        {
+            let mut guard = self.state.lock().unwrap();
+            guard.0 = zero;
+            guard.1 = Some(Instant::now());
+        }
+        (self.callback)(zero);
+    }
+}
 
 pub fn join_words(words: &[Word]) -> String {
     let mut out = String::new();
@@ -135,7 +217,7 @@ pub fn load_shared_models(models_dir: &Path) -> Result<Arc<Models>, String> {
     models
         .set_para_file(Some(&para_path))
         .map_err(|e| format!("Failed to load tinypar model: {e}"))?;
-    models.set_threads(2);
+    models.set_threads(recommended_asr_threads());
     Ok(Arc::new(models))
 }
 
@@ -156,12 +238,7 @@ impl TranscriptState {
     }
 
     fn sort_turns_chronologically(&mut self) {
-        self.turns.sort_by(|a, b| {
-            a.start
-                .total_cmp(&b.start)
-                .then_with(|| a.end.total_cmp(&b.end))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        sort_turns_chronologically(&mut self.turns);
     }
 
     fn push_words_as_turn(&mut self, speaker: Speaker, words: &[Word]) {
@@ -228,29 +305,57 @@ impl TranscriptState {
     }
 
     fn live_text_for(&self, speaker: Speaker) -> String {
-        let mut parts: Vec<&str> = self
-            .turns
-            .iter()
-            .filter(|t| t.speaker == speaker)
-            .map(|t| t.text.as_str())
-            .filter(|s| !s.is_empty())
-            .collect();
         let partial = match speaker {
             Speaker::Others => self.others_partial.as_str(),
             Speaker::You => self.you_partial.as_str(),
         };
         if !partial.is_empty() {
-            parts.push(partial);
+            return partial.to_string();
         }
-        parts.join(" ")
+        self.turns
+            .iter()
+            .rev()
+            .find(|t| t.speaker == speaker && !t.text.is_empty())
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
     }
 
     fn snapshot(&self) -> TranscriptUpdatePayload {
         TranscriptUpdatePayload {
             others_live: self.live_text_for(Speaker::Others),
             you_live: self.live_text_for(Speaker::You),
+            others_partial: self.others_partial.clone(),
+            you_partial: self.you_partial.clone(),
             turns: self.turns.clone(),
         }
+    }
+}
+
+fn apply_and_emit_events(
+    transcript: &Mutex<TranscriptState>,
+    speaker: Speaker,
+    events: Vec<Event>,
+    on_transcript: &TranscriptCallback,
+) {
+    if events.is_empty() {
+        return;
+    }
+    let snapshot = {
+        let mut tr = transcript.lock().unwrap();
+        let mut changed = false;
+        for ev in events {
+            if tr.apply_event(speaker, ev) {
+                changed = true;
+            }
+        }
+        if changed {
+            Some(tr.snapshot())
+        } else {
+            None
+        }
+    };
+    if let Some(payload) = snapshot {
+        on_transcript(payload);
     }
 }
 
@@ -288,6 +393,36 @@ struct ActiveSession {
     remote_source: Option<String>,
     local_source: Option<String>,
     on_status: StatusCallback,
+    level_tracker: Option<Arc<AudioLevelTracker>>,
+}
+
+enum ActiveSlot {
+    Idle,
+    Starting,
+    Running(ActiveSession),
+}
+
+struct StartingGuard<'a> {
+    active: &'a Mutex<ActiveSlot>,
+    committed: bool,
+}
+
+impl<'a> StartingGuard<'a> {
+    fn commit(mut self, session: ActiveSession) {
+        *self.active.lock().unwrap() = ActiveSlot::Running(session);
+        self.committed = true;
+    }
+}
+
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut guard = self.active.lock().unwrap();
+            if matches!(*guard, ActiveSlot::Starting) {
+                *guard = ActiveSlot::Idle;
+            }
+        }
+    }
 }
 
 pub struct SessionController {
@@ -298,7 +433,7 @@ pub struct SessionController {
     status: Arc<Mutex<SessionStatusPayload>>,
     applied_context_words: Mutex<Vec<String>>,
     transcript: Arc<Mutex<TranscriptState>>,
-    active: Mutex<Option<ActiveSession>>,
+    active: Mutex<ActiveSlot>,
 }
 
 impl SessionController {
@@ -317,7 +452,7 @@ impl SessionController {
             })),
             applied_context_words: Mutex::new(Vec::new()),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
-            active: Mutex::new(None),
+            active: Mutex::new(ActiveSlot::Idle),
         }
     }
 
@@ -352,6 +487,7 @@ impl SessionController {
         Ok(loaded)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_channel_worker(
         &self,
         speaker: Speaker,
@@ -361,6 +497,7 @@ impl SessionController {
         record_audio: bool,
         on_transcript: TranscriptCallback,
         on_status: StatusCallback,
+        level_tracker: Option<Arc<AudioLevelTracker>>,
     ) -> Result<ChannelWorker, String> {
         let (worker_tx, worker_rx) = mpsc::sync_channel::<WorkerMsg>(256);
         let audio_tx = worker_tx.clone();
@@ -440,51 +577,23 @@ impl SessionController {
                             if pcm_16k.is_empty() {
                                 continue;
                             }
+                            if let Some(ref tracker) = level_tracker {
+                                tracker.update_from_pcm(speaker, &pcm_16k);
+                            }
                             if record_audio {
                                 recorded_pcm.extend_from_slice(&pcm_16k);
                             }
                             let events = session.push(&pcm_16k);
-                            if !events.is_empty() {
-                                let snapshot = {
-                                    let mut tr = transcript_ref.lock().unwrap();
-                                    let mut changed = false;
-                                    for ev in events {
-                                        if tr.apply_event(speaker, ev) {
-                                            changed = true;
-                                        }
-                                    }
-                                    if changed {
-                                        Some(tr.snapshot())
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(payload) = snapshot {
-                                    on_transcript(payload);
-                                }
-                            }
+                            apply_and_emit_events(&transcript_ref, speaker, events, &on_transcript);
                         }
                         WorkerMsg::Stop => {
                             let final_events = session.finish();
-                            if !final_events.is_empty() {
-                                let snapshot = {
-                                    let mut tr = transcript_ref.lock().unwrap();
-                                    let mut changed = false;
-                                    for ev in final_events {
-                                        if tr.apply_event(speaker, ev) {
-                                            changed = true;
-                                        }
-                                    }
-                                    if changed {
-                                        Some(tr.snapshot())
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(payload) = snapshot {
-                                    on_transcript(payload);
-                                }
-                            }
+                            apply_and_emit_events(
+                                &transcript_ref,
+                                speaker,
+                                final_events,
+                                &on_transcript,
+                            );
                             break;
                         }
                     }
@@ -536,17 +645,36 @@ impl SessionController {
         on_transcript: TranscriptCallback,
         on_status: StatusCallback,
     ) -> Result<SessionStatusPayload, String> {
+        self.start_session_with_audio_level(request, on_transcript, on_status, None)
+    }
+
+    pub fn start_session_with_audio_level(
+        &self,
+        request: StartSessionRequest,
+        on_transcript: TranscriptCallback,
+        on_status: StatusCallback,
+        on_audio_level: Option<AudioLevelCallback>,
+    ) -> Result<SessionStatusPayload, String> {
         let stale_active = {
             let mut active_guard = self.active.lock().unwrap();
-            if active_guard.is_some() {
-                if self.status.lock().unwrap().state == SessionState::Error {
-                    active_guard.take()
-                } else {
-                    return Ok(self.status());
+            match std::mem::replace(&mut *active_guard, ActiveSlot::Starting) {
+                ActiveSlot::Idle => None,
+                ActiveSlot::Starting => {
+                    return Err("Session is already starting".to_string());
                 }
-            } else {
-                None
+                ActiveSlot::Running(existing) => {
+                    if self.status.lock().unwrap().state == SessionState::Error {
+                        Some(existing)
+                    } else {
+                        *active_guard = ActiveSlot::Running(existing);
+                        return Ok(self.status());
+                    }
+                }
             }
+        };
+        let starting_guard = StartingGuard {
+            active: &self.active,
+            committed: false,
         };
         if let Some(mut stale) = stale_active {
             stale.remote.stop_capture();
@@ -589,7 +717,7 @@ impl SessionController {
                     match resolve_default_local_source(&sources, &remote_source) {
                         Some(resolved) => Some(resolved),
                         None => {
-                            let err = "No non-loopback Local Source available. Connect a microphone or disable Local Source.".to_string();
+                            let err = "No Local Source available. Connect an Audio Source or disable Local Source.".to_string();
                             self.set_error_status(Some(remote_source), None, &err, &on_status);
                             return Err(err);
                         }
@@ -621,6 +749,7 @@ impl SessionController {
             .map(expand_archive_dir);
         let save_audio_wav = request.save_audio_wav;
         let record_audio = archive_dir.is_some() && save_audio_wav;
+        let level_tracker = on_audio_level.map(|cb| Arc::new(AudioLevelTracker::new(cb)));
 
         // Reset transcript for the new Session
         {
@@ -636,6 +765,7 @@ impl SessionController {
             record_audio,
             Arc::clone(&on_transcript),
             Arc::clone(&on_status),
+            level_tracker.clone(),
         ) {
             Ok(w) => w,
             Err(err) => {
@@ -653,6 +783,7 @@ impl SessionController {
                 record_audio,
                 Arc::clone(&on_transcript),
                 Arc::clone(&on_status),
+                level_tracker.clone(),
             ) {
                 Ok(w) => Some(w),
                 Err(err) => {
@@ -676,7 +807,7 @@ impl SessionController {
         };
         *self.applied_context_words.lock().unwrap() = context_words;
         *self.status.lock().unwrap() = listening_status.clone();
-        *self.active.lock().unwrap() = Some(ActiveSession {
+        starting_guard.commit(ActiveSession {
             remote: remote_worker,
             local: local_worker,
             started_at: Local::now(),
@@ -685,15 +816,23 @@ impl SessionController {
             remote_source: Some(remote_source),
             local_source,
             on_status: Arc::clone(&on_status),
+            level_tracker,
         });
         on_status(listening_status.clone());
         Ok(listening_status)
     }
 
     pub fn stop_session(&self) -> Result<SessionStatusPayload, String> {
-        let mut active = match self.active.lock().unwrap().take() {
-            Some(a) => a,
-            None => return Ok(self.status()),
+        let mut active = {
+            let mut active_guard = self.active.lock().unwrap();
+            match std::mem::replace(&mut *active_guard, ActiveSlot::Idle) {
+                ActiveSlot::Running(a) => a,
+                ActiveSlot::Starting => {
+                    *active_guard = ActiveSlot::Starting;
+                    return Ok(self.status());
+                }
+                ActiveSlot::Idle => return Ok(self.status()),
+            }
         };
 
         // Stop audio capture on both channels first so no new chunks arrive
@@ -717,6 +856,9 @@ impl SessionController {
             Some(local) => local.finish_worker(),
             None => Vec::new(),
         };
+        if let Some(ref tracker) = active.level_tracker {
+            tracker.reset_and_emit();
+        }
 
         let ended_at = Local::now();
         let final_turns = self.transcript.lock().unwrap().turns.clone();

@@ -259,3 +259,54 @@ fn resolves_default_non_loopback_local_source() {
         None
     );
 }
+
+#[test]
+fn settings_store_writes_atomically_via_temp_file_rename_without_leaving_stray_files() {
+    let path = temp_settings_path("atomic");
+    let store = SettingsStore::load_or_default(path.clone());
+
+    store
+        .update(AppSettings {
+            font_size: 20,
+            ..AppSettings::default()
+        })
+        .expect("initial write should succeed");
+
+    #[cfg(unix)]
+    let first_ino = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&path).unwrap().ino()
+    };
+
+    store
+        .update(AppSettings {
+            font_size: 22,
+            ..AppSettings::default()
+        })
+        .expect("second write should succeed");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let second_ino = std::fs::metadata(&path).unwrap().ino();
+        assert_ne!(
+            first_ino, second_ino,
+            "atomic write must replace settings.json via rename rather than truncating in place"
+        );
+    }
+
+    let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries,
+        vec!["settings.json"],
+        "no temporary files should remain after atomic settings write"
+    );
+
+    let reloaded = SettingsStore::load_or_default(path.clone()).get();
+    assert_eq!(reloaded.font_size, 22);
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

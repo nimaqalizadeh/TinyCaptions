@@ -3,6 +3,7 @@ import type { BackendBridge } from "./bridge/BackendBridge";
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
+  type AudioLevelPayload,
   type AudioSourceInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
@@ -14,7 +15,10 @@ import {
 } from "./bridge/types";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptSidebar } from "./components/TranscriptSidebar";
-import { formatTranscriptForCopy } from "./utils/formatTranscript";
+import {
+  extractLiveTail,
+  formatTranscriptForCopy,
+} from "./utils/formatTranscript";
 
 export interface AppProps {
   bridge: BackendBridge;
@@ -45,12 +49,21 @@ export function App({ bridge }: AppProps) {
   });
   const [othersLive, setOthersLive] = useState("");
   const [youLive, setYouLive] = useState("");
+  const [othersPartial, setOthersPartial] = useState("");
+  const [youPartial, setYouPartial] = useState("");
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
+  const [audioLevel, setAudioLevel] = useState<AudioLevelPayload>({
+    others: 0,
+    you: 0,
+  });
   const [clickThrough, setClickThrough] = useState(false);
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const settingsRequestIdRef = useRef(0);
+  const othersTextRef = useRef<HTMLParagraphElement | null>(null);
+  const youTextRef = useRef<HTMLParagraphElement | null>(null);
 
   const refreshAudioSources = useCallback(async () => {
     setRefreshingSources(true);
@@ -66,6 +79,16 @@ export function App({ bridge }: AppProps) {
     let active = true;
     const unlisteners: UnlistenFn[] = [];
 
+    const subscribe = (promise: Promise<UnlistenFn>) => {
+      void promise.then((unlisten) => {
+        if (active) {
+          unlisteners.push(unlisten);
+        } else {
+          unlisten();
+        }
+      });
+    };
+
     void bridge.getSettings().then((loaded) => {
       if (active) {
         setSettings(loaded);
@@ -75,8 +98,14 @@ export function App({ bridge }: AppProps) {
       }
     });
 
-    void bridge
-      .onSettingsChanged((nextSettings) => {
+    void bridge.getSessionStatus().then((initialStatus) => {
+      if (active) {
+        setStatus(initialStatus);
+      }
+    });
+
+    subscribe(
+      bridge.onSettingsChanged((nextSettings) => {
         if (active) {
           setSettings((prev) => {
             if (
@@ -92,86 +121,69 @@ export function App({ bridge }: AppProps) {
           });
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
-    void bridge
-      .onTranscriptUpdate((update) => {
+    subscribe(
+      bridge.onTranscriptUpdate((update) => {
         if (active) {
           setOthersLive(update.othersLive);
           setYouLive(update.youLive);
+          setOthersPartial(
+            update.othersPartial ??
+              extractLiveTail(update.turns, "Others", update.othersLive)
+          );
+          setYouPartial(
+            update.youPartial ??
+              extractLiveTail(update.turns, "You", update.youLive)
+          );
           setTurns(update.turns);
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
-    void bridge
-      .onSessionStatus((nextStatus) => {
+    subscribe(
+      bridge.onSessionStatus((nextStatus) => {
         if (active) {
           setStatus(nextStatus);
+          if (nextStatus.state !== "listening") {
+            setAudioLevel({ others: 0, you: 0 });
+          }
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
-    void bridge
-      .onClickThroughChanged((locked) => {
+    subscribe(
+      bridge.onAudioLevel((level) => {
+        if (active) {
+          setAudioLevel(level);
+        }
+      })
+    );
+
+    subscribe(
+      bridge.onClickThroughChanged((locked) => {
         if (active) {
           setClickThrough(locked);
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
-    void bridge
-      .onOverlayVisibilityChanged((visible) => {
+    subscribe(
+      bridge.onOverlayVisibilityChanged((visible) => {
         if (active) {
           setOverlayVisible(visible);
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
-    void bridge
-      .onOpenSettingsRequested(() => {
+    subscribe(
+      bridge.onOpenSettingsRequested(() => {
         if (active) {
           setSettingsOpen(true);
           void refreshAudioSources();
         }
       })
-      .then((unlisten) => {
-        if (active) {
-          unlisteners.push(unlisten);
-        } else {
-          unlisten();
-        }
-      });
+    );
 
     return () => {
       active = false;
@@ -185,6 +197,7 @@ export function App({ bridge }: AppProps) {
   }, [bridge, refreshAudioSources]);
 
   const isListening = status.state === "listening";
+  const isFinalizing = status.state === "finalizing";
 
   async function handleToggleSettings() {
     const nextOpen = !settingsOpen;
@@ -196,9 +209,20 @@ export function App({ bridge }: AppProps) {
 
   function handleUpdateSettings(next: AppSettings) {
     setSettings(next);
-    void bridge.updateSettings(next).then((saved) => {
-      setSettings(saved);
-    });
+    const requestId = ++settingsRequestIdRef.current;
+    void bridge
+      .updateSettings(next)
+      .then((saved) => {
+        if (requestId === settingsRequestIdRef.current) {
+          setSettings(saved);
+        }
+      })
+      .catch((err) => {
+        if (requestId === settingsRequestIdRef.current) {
+          const message = err instanceof Error ? err.message : String(err);
+          setStatus((prev) => ({ ...prev, error: message }));
+        }
+      });
   }
 
   async function handleUpdateShortcuts(shortcuts: ShortcutSettings) {
@@ -268,6 +292,8 @@ export function App({ bridge }: AppProps) {
       } else {
         setOthersLive("");
         setYouLive("");
+        setOthersPartial("");
+        setYouPartial("");
         setTurns([]);
         const next = await bridge.startSession({
           remoteSource: settings.remoteSource,
@@ -301,9 +327,23 @@ export function App({ bridge }: AppProps) {
   const formattedTranscript = formatTranscriptForCopy(
     turns,
     othersLive,
-    youLive
+    youLive,
+    othersPartial,
+    youPartial
   );
   const hasTranscript = formattedTranscript.length > 0;
+
+  useEffect(() => {
+    if (othersTextRef.current) {
+      othersTextRef.current.scrollTop = othersTextRef.current.scrollHeight;
+    }
+  }, [othersLive]);
+
+  useEffect(() => {
+    if (youTextRef.current) {
+      youTextRef.current.scrollTop = youTextRef.current.scrollHeight;
+    }
+  }, [youLive]);
 
   async function handleCopyTranscript() {
     if (!hasTranscript) return;
@@ -396,6 +436,29 @@ export function App({ bridge }: AppProps) {
           <span className="status-badge" data-state={status.state}>
             {statusLabel}
           </span>
+          {isListening ? (
+            <span
+              className="audio-level-meter"
+              aria-label="Audio level"
+              data-others-level={audioLevel.others.toFixed(2)}
+              data-you-level={audioLevel.you.toFixed(2)}
+            >
+              <span
+                className="audio-level-bar audio-level-bar-others"
+                style={{
+                  transform: `scaleX(${Math.max(0.08, Math.min(1, audioLevel.others))})`,
+                }}
+              />
+              {settings.localSourceEnabled ? (
+                <span
+                  className="audio-level-bar audio-level-bar-you"
+                  style={{
+                    transform: `scaleX(${Math.max(0.08, Math.min(1, audioLevel.you))})`,
+                  }}
+                />
+              ) : null}
+            </span>
+          ) : null}
           {clickThrough ? (
             <span className="lock-banner" role="status">
               Click-through locked — unlock from menu bar
@@ -528,9 +591,16 @@ export function App({ bridge }: AppProps) {
           </button>
           <button
             type="button"
+            className="overlay-button"
+            onClick={() => void bridge.setOverlayVisible(false)}
+          >
+            Hide
+          </button>
+          <button
+            type="button"
             className="session-button"
             onClick={() => void handleToggleSession()}
-            disabled={busy}
+            disabled={busy || isFinalizing}
           >
             {isListening ? "Stop Session" : "Start Session"}
           </button>
@@ -555,8 +625,8 @@ export function App({ bridge }: AppProps) {
       {settings.viewMode === "transcriptSidebar" ? (
         <TranscriptSidebar
           turns={turns}
-          othersLive={othersLive}
-          youLive={youLive}
+          othersPartial={othersPartial}
+          youPartial={youPartial}
           isListening={isListening}
           fontSize={settings.fontSize}
         />
@@ -569,6 +639,7 @@ export function App({ bridge }: AppProps) {
           >
             <span className="speaker-label">Others</span>
             <p
+              ref={othersTextRef}
               className="caption-text"
               style={{ fontSize: `${settings.fontSize}px` }}
             >
@@ -583,6 +654,7 @@ export function App({ bridge }: AppProps) {
             >
               <span className="speaker-label speaker-label-you">You</span>
               <p
+                ref={youTextRef}
                 className="caption-text"
                 style={{ fontSize: `${settings.fontSize}px` }}
               >

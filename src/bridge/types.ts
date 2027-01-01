@@ -132,7 +132,14 @@ export interface TranscriptTurn {
 export interface TranscriptUpdatePayload {
   othersLive: string;
   youLive: string;
+  othersPartial?: string;
+  youPartial?: string;
   turns: TranscriptTurn[];
+}
+
+export interface AudioLevelPayload {
+  others: number;
+  you: number;
 }
 
 export type UnlistenFn = () => void;

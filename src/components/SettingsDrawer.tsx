@@ -51,6 +51,16 @@ export function SettingsDrawer({
   const [savingShortcuts, setSavingShortcuts] = useState(false);
 
   useEffect(() => {
+    const parsedCurrent = parseContextWords(contextText);
+    const same =
+      parsedCurrent.length === settings.contextWords.length &&
+      parsedCurrent.every((word, idx) => word === settings.contextWords[idx]);
+    if (!same) {
+      setContextText(settings.contextWords.join(", "));
+    }
+  }, [settings.contextWords]);
+
+  useEffect(() => {
     setShortcutDraft({ ...settings.shortcuts });
   }, [
     settings.shortcuts.toggleSession,
@@ -176,7 +186,7 @@ export function SettingsDrawer({
             })
           }
         >
-          <option value="">System Default (non-loopback)</option>
+          <option value="">System Default</option>
           {!hasSelectedLocal && settings.localSource ? (
             <option value={settings.localSource}>
               {settings.localSource} (unavailable)

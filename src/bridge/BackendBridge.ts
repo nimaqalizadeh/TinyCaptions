@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppSettings,
+  AudioLevelPayload,
   AudioSourceInfo,
   SessionStatusPayload,
   ShortcutSettings,
@@ -16,6 +17,7 @@ import type {
 
 export const EVENT_TRANSCRIPT_UPDATE = "transcript-update";
 export const EVENT_SESSION_STATUS = "session-status";
+export const EVENT_AUDIO_LEVEL = "audio-level";
 export const EVENT_CLICK_THROUGH_CHANGED = "click-through-changed";
 export const EVENT_SETTINGS_CHANGED = "settings-changed";
 export const EVENT_OVERLAY_VISIBILITY_CHANGED = "overlay-visibility-changed";
@@ -50,6 +52,9 @@ export interface BackendBridge {
   ): Promise<UnlistenFn>;
   onSessionStatus(
     handler: (payload: SessionStatusPayload) => void
+  ): Promise<UnlistenFn>;
+  onAudioLevel(
+    handler: (payload: AudioLevelPayload) => void
   ): Promise<UnlistenFn>;
   copyToClipboard(text: string): Promise<void>;
   startDragging(): Promise<void>;
@@ -157,6 +162,14 @@ export class TauriBackendBridge implements BackendBridge {
     handler: (payload: SessionStatusPayload) => void
   ): Promise<UnlistenFn> {
     return listen<SessionStatusPayload>(EVENT_SESSION_STATUS, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async onAudioLevel(
+    handler: (payload: AudioLevelPayload) => void
+  ): Promise<UnlistenFn> {
+    return listen<AudioLevelPayload>(EVENT_AUDIO_LEVEL, (event) => {
       handler(event.payload);
     });
   }

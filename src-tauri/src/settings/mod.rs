@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const DEFAULT_FONT_SIZE: u32 = 18;
@@ -15,11 +16,14 @@ pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
 
 pub const MAX_CONTEXT_WORDS: usize = 64;
 
-pub fn default_archive_dir() -> String {
-    let base = std::env::var_os("HOME")
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    match base {
+        .map(PathBuf::from)
+}
+
+pub fn default_archive_dir() -> String {
+    match home_dir() {
         Some(home) => home
             .join("Documents")
             .join("TinyCaptions")
@@ -38,16 +42,16 @@ pub fn expand_archive_dir(raw: &str) -> PathBuf {
         return PathBuf::from(default_archive_dir());
     }
     if trimmed == "~" {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            return PathBuf::from(home);
+        if let Some(home) = home_dir() {
+            return home;
         }
     }
     if let Some(rest) = trimmed
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
     {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            return PathBuf::from(home).join(rest);
+        if let Some(home) = home_dir() {
+            return home.join(rest);
         }
     }
     PathBuf::from(trimmed)
@@ -275,15 +279,34 @@ impl SettingsStore {
     }
 
     pub fn update(&self, next: AppSettings) -> Result<AppSettings, String> {
+        static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
         let sanitized = next.sanitized();
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create settings directory: {e}"))?;
-        }
+        let parent = self
+            .path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        fs::create_dir_all(&parent)
+            .map_err(|e| format!("Failed to create settings directory: {e}"))?;
         let json = serde_json::to_string_pretty(&sanitized)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-        fs::write(&self.path, json)
-            .map_err(|e| format!("Failed to write settings file: {e}"))?;
+
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("settings.json");
+        let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
+
+        if let Err(e) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to write temporary settings file: {e}"));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &self.path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed to atomically replace settings file: {e}"));
+        }
 
         *self.current.lock().unwrap() = sanitized.clone();
         Ok(sanitized)

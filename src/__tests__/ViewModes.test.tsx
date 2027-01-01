@@ -202,4 +202,109 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
     expect(bridge.settings.hideFromScreenShare).toBe(true);
     expect(screenShareToggle).toBeChecked();
   });
+
+  it("never duplicates committed turns in Transcript Sidebar when live slots hold the latest committed turn or partial", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    await user.click(
+      screen.getByRole("button", { name: /transcript sidebar/i })
+    );
+
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        othersLive: "Second remote sentence.",
+        youLive: "First local reply.",
+        othersPartial: "Third remote in progress",
+        youPartial: "",
+        turns: [
+          {
+            id: 1,
+            speaker: "Others",
+            text: "First remote sentence.",
+            start: 0.5,
+            end: 2.0,
+            words: [],
+          },
+          {
+            id: 2,
+            speaker: "You",
+            text: "First local reply.",
+            start: 2.2,
+            end: 3.4,
+            words: [],
+          },
+          {
+            id: 3,
+            speaker: "Others",
+            text: "Second remote sentence.",
+            start: 4.0,
+            end: 5.5,
+            words: [],
+          },
+        ],
+      });
+    });
+
+    const history = screen.getByRole("log", { name: /transcript history/i });
+    expect(history.querySelectorAll("[data-turn-id]")).toHaveLength(3);
+    // Committed turns appear exactly once (never duplicated at the bottom)
+    expect(screen.getAllByText("First remote sentence.")).toHaveLength(1);
+    expect(screen.getAllByText("First local reply.")).toHaveLength(1);
+    expect(screen.getAllByText("Second remote sentence.")).toHaveLength(1);
+    // Only uncommitted partial appears at the bottom
+    expect(screen.getAllByText("Third remote in progress")).toHaveLength(1);
+  });
+
+  it("updates Compact Bar live slot to the newest turn/partial after multiple turns", async () => {
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        othersLive: "Newest live phrase right now",
+        youLive: "",
+        othersPartial: "Newest live phrase right now",
+        youPartial: "",
+        turns: [
+          {
+            id: 1,
+            speaker: "Others",
+            text: "Old first turn from minutes ago.",
+            start: 0.5,
+            end: 2.5,
+            words: [],
+          },
+          {
+            id: 2,
+            speaker: "Others",
+            text: "Old second turn from earlier.",
+            start: 3.0,
+            end: 5.0,
+            words: [],
+          },
+        ],
+      });
+    });
+
+    const othersSlot = screen.getByLabelText(/others live captions/i);
+    expect(othersSlot).toHaveTextContent("Newest live phrase right now");
+    expect(othersSlot).not.toHaveTextContent("Old first turn from minutes ago.");
+  });
+
+  it("exposes a Hide button in the hover toolbar that hides the overlay without stopping an active Session", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: /start session/i }));
+    expect(screen.getByText(/listening/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^hide$/i }));
+
+    expect(bridge.setOverlayVisibleCalls).toEqual([false]);
+    expect(bridge.stopCalls).toBe(0);
+    expect(screen.getByText(/listening/i)).toBeInTheDocument();
+  });
 });

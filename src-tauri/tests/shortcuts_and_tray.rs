@@ -12,7 +12,7 @@ use tinycaptions_lib::settings::{
     DEFAULT_SHORTCUT_UNLOCK_CLICK_THROUGH,
 };
 use tinycaptions_lib::shortcuts::{ShortcutAction, ShortcutManager, ShortcutRegistrar};
-use tinycaptions_lib::tray::TrayMenuSnapshot;
+use tinycaptions_lib::tray::{TrayMenuSnapshot, TrayState};
 
 fn temp_settings_path(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -244,7 +244,12 @@ fn tray_menu_snapshot_reflects_listening_visibility_view_mode_and_click_through_
     let controller = SessionController::new(Arc::new(StubAudioDeviceProvider), models_dir);
 
     // Idle, visible, Compact Bar, unlocked
-    let idle_snap = TrayMenuSnapshot::from_state(false, true, ViewMode::CompactBar, false);
+    let idle_snap = TrayMenuSnapshot::from_state(TrayState {
+        is_listening: false,
+        overlay_visible: true,
+        view_mode: ViewMode::CompactBar,
+        click_through: false,
+    });
     assert_eq!(idle_snap.session_label, "Start Session");
     assert_eq!(idle_snap.overlay_label, "Hide Caption Overlay");
     assert_eq!(idle_snap.tooltip, "TinyCaptions — Idle");
@@ -266,8 +271,12 @@ fn tray_menu_snapshot_reflects_listening_visibility_view_mode_and_click_through_
     assert_eq!(started.state, SessionState::Listening);
 
     // Hide Caption Overlay & lock click-through while Session is listening
-    let hidden_listening =
-        TrayMenuSnapshot::from_state(true, false, ViewMode::MiniPill, true);
+    let hidden_listening = TrayMenuSnapshot::from_state(TrayState {
+        is_listening: true,
+        overlay_visible: false,
+        view_mode: ViewMode::MiniPill,
+        click_through: true,
+    });
     assert_eq!(hidden_listening.session_label, "Stop Session");
     assert_eq!(hidden_listening.overlay_label, "Show Caption Overlay");
     assert_eq!(hidden_listening.tooltip, "TinyCaptions — Listening");

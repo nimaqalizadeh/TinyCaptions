@@ -18,22 +18,26 @@ use settings::{
 use shortcuts::{ShortcutAction, ShortcutManager, TauriShortcutRegistrar};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
 use tray::{
-    TrayController, TRAY_OPEN_SETTINGS, TRAY_QUIT, TRAY_TOGGLE_OVERLAY, TRAY_TOGGLE_SESSION,
-    TRAY_UNLOCK_CLICK_THROUGH, TRAY_VIEW_COMPACT_BAR, TRAY_VIEW_MINI_PILL,
+    TrayController, TrayState, TRAY_OPEN_SETTINGS, TRAY_QUIT, TRAY_TOGGLE_OVERLAY,
+    TRAY_TOGGLE_SESSION, TRAY_UNLOCK_CLICK_THROUGH, TRAY_VIEW_COMPACT_BAR, TRAY_VIEW_MINI_PILL,
     TRAY_VIEW_TRANSCRIPT_SIDEBAR,
 };
 
 pub const EVENT_TRANSCRIPT_UPDATE: &str = "transcript-update";
 pub const EVENT_SESSION_STATUS: &str = "session-status";
+pub const EVENT_AUDIO_LEVEL: &str = "audio-level";
 pub const EVENT_CLICK_THROUGH_CHANGED: &str = "click-through-changed";
 pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
 pub const EVENT_OVERLAY_VISIBILITY_CHANGED: &str = "overlay-visibility-changed";
 pub const EVENT_OPEN_SETTINGS_REQUESTED: &str = "open-settings-requested";
+
+const BOUNDS_PERSIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
 struct AppState {
     controller: Arc<SessionController>,
@@ -44,6 +48,7 @@ struct AppState {
     overlay_visible: AtomicBool,
     previous_view_mode: Mutex<ViewMode>,
     applying_bounds: AtomicBool,
+    bounds_tx: mpsc::Sender<WindowBounds>,
 }
 
 pub fn resolve_settings_path(app: &AppHandle) -> PathBuf {
@@ -92,12 +97,23 @@ fn apply_bounds_guarded(app: &AppHandle, state: &AppState, bounds: WindowBounds)
 }
 
 fn sync_tray(state: &AppState) {
-    let is_listening = state.controller.status().state == SessionState::Listening;
-    let overlay_visible = state.overlay_visible.load(Ordering::SeqCst);
-    let view_mode = state.settings.get().view_mode;
-    let click_through = state.click_through.load(Ordering::SeqCst);
+    let tray_state = TrayState {
+        is_listening: state.controller.status().state == SessionState::Listening,
+        overlay_visible: state.overlay_visible.load(Ordering::SeqCst),
+        view_mode: state.settings.get().view_mode,
+        click_through: state.click_through.load(Ordering::SeqCst),
+    };
     if let Some(tray) = state.tray.lock().unwrap().as_ref() {
-        tray.sync_state(is_listening, overlay_visible, view_mode, click_through);
+        tray.sync_state(tray_state);
+    }
+}
+
+fn resolve_previous_view_mode(state: &AppState) -> ViewMode {
+    let prev = *state.previous_view_mode.lock().unwrap();
+    if prev == ViewMode::MiniPill {
+        ViewMode::CompactBar
+    } else {
+        prev
     }
 }
 
@@ -155,12 +171,7 @@ fn set_view_mode_impl(
 fn toggle_mini_pill_impl(app: &AppHandle, state: &AppState) -> Result<AppSettings, String> {
     let current = state.settings.get().view_mode;
     let target = if current == ViewMode::MiniPill {
-        let prev = *state.previous_view_mode.lock().unwrap();
-        if prev == ViewMode::MiniPill {
-            ViewMode::CompactBar
-        } else {
-            prev
-        }
+        resolve_previous_view_mode(state)
     } else {
         ViewMode::MiniPill
     };
@@ -193,7 +204,8 @@ fn start_session_impl(
     let persisted = state.settings.get();
     let app_transcript = app.clone();
     let app_status = app.clone();
-    let result = state.controller.start_session(
+    let app_level = app.clone();
+    let result = state.controller.start_session_with_audio_level(
         StartSessionRequest {
             remote_source: remote_source.or(Some(persisted.remote_source)),
             local_source_enabled: local_source_enabled.unwrap_or(persisted.local_source_enabled),
@@ -210,6 +222,9 @@ fn start_session_impl(
             let app_state = app_status.state::<AppState>();
             sync_tray(&app_state);
         }),
+        Some(Arc::new(move |level| {
+            let _ = app_level.emit(EVENT_AUDIO_LEVEL, level);
+        })),
     );
     sync_tray(state);
     result
@@ -237,12 +252,7 @@ fn open_settings_impl(app: &AppHandle, state: &AppState) {
         let _ = set_click_through_impl(app, state, false);
     }
     if state.settings.get().view_mode == ViewMode::MiniPill {
-        let prev = *state.previous_view_mode.lock().unwrap();
-        let target = if prev == ViewMode::MiniPill {
-            ViewMode::CompactBar
-        } else {
-            prev
-        };
+        let target = resolve_previous_view_mode(state);
         let _ = set_view_mode_impl(app, state, target);
     }
     let _ = app.emit(EVENT_OPEN_SETTINGS_REQUESTED, ());
@@ -524,6 +534,27 @@ pub fn run() {
             )
             .ok();
 
+            let (bounds_tx, bounds_rx) = mpsc::channel::<WindowBounds>();
+            let debounced_settings = Arc::clone(&settings);
+            let _ = std::thread::Builder::new()
+                .name("bounds-persist-debouncer".into())
+                .spawn(move || {
+                    while let Ok(mut latest) = bounds_rx.recv() {
+                        loop {
+                            match bounds_rx.recv_timeout(BOUNDS_PERSIST_DEBOUNCE) {
+                                Ok(newer) => latest = newer,
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
+                        let mut next = debounced_settings.get();
+                        if next.view_mode_bounds.get(next.view_mode) != Some(latest) {
+                            next.view_mode_bounds.set(next.view_mode, latest);
+                            let _ = debounced_settings.update(next);
+                        }
+                    }
+                });
+
             app.manage(AppState {
                 controller,
                 settings,
@@ -533,6 +564,7 @@ pub fn run() {
                 overlay_visible: AtomicBool::new(true),
                 previous_view_mode: Mutex::new(initial_previous_mode),
                 applying_bounds: AtomicBool::new(true),
+                bounds_tx,
             });
 
             if let Some(win) = app.get_webview_window("main") {
@@ -560,11 +592,7 @@ pub fn run() {
                     return;
                 }
                 if let Some(bounds) = capture_current_bounds(app) {
-                    let mut next = state.settings.get();
-                    if next.view_mode_bounds.get(next.view_mode) != Some(bounds) {
-                        next.view_mode_bounds.set(next.view_mode, bounds);
-                        let _ = state.settings.update(next);
-                    }
+                    let _ = state.bounds_tx.send(bounds);
                 }
             }
         })

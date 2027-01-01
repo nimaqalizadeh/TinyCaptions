@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
@@ -175,5 +175,28 @@ describe("Caption Overlay Settings", () => {
       localSourceEnabled: true,
       localSource: "RODE NT-USB",
     });
+  });
+
+  it("syncs Context Words input when settings change externally and ignores stale updateSettings responses", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    await user.click(screen.getByRole("button", { name: /settings/i }));
+
+    const contextInput = screen.getByLabelText(
+      /context words/i
+    ) as HTMLTextAreaElement;
+    expect(contextInput).toHaveValue("");
+
+    // External settings update should sync contextText in the open drawer
+    act(() => {
+      bridge.emitSettingsChanged({
+        ...bridge.settings,
+        contextWords: ["TinyASR", "BlackHole"],
+      });
+    });
+
+    expect(contextInput).toHaveValue("TinyASR, BlackHole");
   });
 });

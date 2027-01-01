@@ -13,6 +13,14 @@ pub const TRAY_UNLOCK_CLICK_THROUGH: &str = "tray_unlock_click_through";
 pub const TRAY_OPEN_SETTINGS: &str = "tray_open_settings";
 pub const TRAY_QUIT: &str = "tray_quit";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayState {
+    pub is_listening: bool,
+    pub overlay_visible: bool,
+    pub view_mode: ViewMode,
+    pub click_through: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuSnapshot {
     pub session_label: &'static str,
@@ -24,31 +32,26 @@ pub struct TrayMenuSnapshot {
 }
 
 impl TrayMenuSnapshot {
-    pub fn from_state(
-        is_listening: bool,
-        overlay_visible: bool,
-        active_view_mode: ViewMode,
-        click_through: bool,
-    ) -> Self {
+    pub fn from_state(state: TrayState) -> Self {
         Self {
-            session_label: if is_listening {
+            session_label: if state.is_listening {
                 "Stop Session"
             } else {
                 "Start Session"
             },
-            overlay_label: if overlay_visible {
+            overlay_label: if state.overlay_visible {
                 "Hide Caption Overlay"
             } else {
                 "Show Caption Overlay"
             },
-            tooltip: if is_listening {
+            tooltip: if state.is_listening {
                 "TinyCaptions — Listening"
             } else {
                 "TinyCaptions — Idle"
             },
-            title_indicator: if is_listening { "●" } else { "" },
-            unlock_enabled: click_through,
-            active_view_mode,
+            title_indicator: if state.is_listening { "●" } else { "" },
+            unlock_enabled: state.click_through,
+            active_view_mode: state.view_mode,
         }
     }
 }
@@ -72,7 +75,12 @@ impl TrayController {
     where
         F: Fn(&AppHandle, &str) + Send + Sync + 'static,
     {
-        let initial = TrayMenuSnapshot::from_state(false, true, initial_view_mode, false);
+        let initial = TrayMenuSnapshot::from_state(TrayState {
+            is_listening: false,
+            overlay_visible: true,
+            view_mode: initial_view_mode,
+            click_through: false,
+        });
 
         let toggle_session_item =
             MenuItemBuilder::with_id(TRAY_TOGGLE_SESSION, initial.session_label)
@@ -151,19 +159,8 @@ impl TrayController {
         })
     }
 
-    pub fn sync_state(
-        &self,
-        is_listening: bool,
-        overlay_visible: bool,
-        view_mode: ViewMode,
-        click_through: bool,
-    ) {
-        let snap = TrayMenuSnapshot::from_state(
-            is_listening,
-            overlay_visible,
-            view_mode,
-            click_through,
-        );
+    pub fn sync_state(&self, state: TrayState) {
+        let snap = TrayMenuSnapshot::from_state(state);
         let _ = self.toggle_session_item.set_text(snap.session_label);
         let _ = self.toggle_overlay_item.set_text(snap.overlay_label);
         let _ = self

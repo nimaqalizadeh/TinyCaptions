@@ -107,7 +107,7 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     );
   });
 
-  it("updates Session Archive output folder and Save Audio WAV toggle in Settings", async () => {
+  it("updates Session Archive folder and Save Audio WAV toggle in Settings", async () => {
     const user = userEvent.setup();
     const bridge = new FakeBackendBridge();
 

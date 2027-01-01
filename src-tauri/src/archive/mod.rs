@@ -1,4 +1,4 @@
-use crate::asr::{Speaker, TranscriptTurn};
+use crate::asr::{sort_turns_chronologically, Speaker, TranscriptTurn};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -68,13 +68,8 @@ pub fn format_markdown_transcript(input: &ArchiveInput<'_>) -> String {
     }
     out.push_str("\n---\n\n");
 
-    let mut sorted: Vec<&TranscriptTurn> = input.turns.iter().collect();
-    sorted.sort_by(|a, b| {
-        a.start
-            .total_cmp(&b.start)
-            .then_with(|| a.end.total_cmp(&b.end))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    let mut sorted = input.turns.to_vec();
+    sort_turns_chronologically(&mut sorted);
 
     for (idx, turn) in sorted.iter().enumerate() {
         if idx > 0 {
@@ -183,12 +178,7 @@ pub fn write_session_archive(input: ArchiveInput<'_>) -> Result<Option<SessionAr
     };
 
     let mut sorted_turns = input.turns.to_vec();
-    sorted_turns.sort_by(|a, b| {
-        a.start
-            .total_cmp(&b.start)
-            .then_with(|| a.end.total_cmp(&b.end))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    sort_turns_chronologically(&mut sorted_turns);
 
     let json_payload = TranscriptJsonArchive {
         started_at: input.started_at.to_rfc3339(),

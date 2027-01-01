@@ -373,9 +373,42 @@ body,
   line-height: 1.35;
   color: #f8fafc;
   opacity: 1;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
   word-break: break-word;
+}
+
+.caption-slot .caption-text {
+  max-height: calc(1.35em * 2);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.caption-slot .caption-text::-webkit-scrollbar {
+  display: none;
+}
+
+.audio-level-meter {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 28px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.audio-level-bar {
+  display: block;
+  height: 3px;
+  width: 100%;
+  border-radius: 2px;
+  transform-origin: left center;
+  transition: transform 80ms linear;
+}
+
+.audio-level-bar-others {
+  background: #93c5fd;
+}
+
+.audio-level-bar-you {
+  background: #86efac;
 }

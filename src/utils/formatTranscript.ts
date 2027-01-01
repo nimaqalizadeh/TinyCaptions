@@ -1,13 +1,21 @@
 import type { Speaker, TranscriptTurn } from "../bridge/types";
 
-function formatTimestamp(seconds: number): string {
+export function formatTimestamp(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(total / 60);
   const secs = total % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function extractLiveTail(
+export function sortTurns(turns: TranscriptTurn[]): TranscriptTurn[] {
+  return [...turns].sort((a, b) => {
+    if (a.start !== b.start) return a.start - b.start;
+    if (a.end !== b.end) return a.end - b.end;
+    return a.id - b.id;
+  });
+}
+
+export function extractLiveTail(
   turns: TranscriptTurn[],
   speaker: Speaker,
   liveText: string
@@ -36,11 +44,11 @@ function extractLiveTail(
 export function formatTranscriptForCopy(
   turns: TranscriptTurn[],
   othersLive: string,
-  youLive: string
+  youLive: string,
+  othersPartial?: string,
+  youPartial?: string
 ): string {
-  const sorted = [...turns].sort((a, b) =>
-    a.start !== b.start ? a.start - b.start : a.id - b.id
-  );
+  const sorted = sortTurns(turns);
 
   const paragraphs: string[] = [];
   for (const turn of sorted) {
@@ -49,12 +57,18 @@ export function formatTranscriptForCopy(
     paragraphs.push(`**[${formatTimestamp(turn.start)}] ${turn.speaker}:** ${text}`);
   }
 
-  const othersTail = extractLiveTail(sorted, "Others", othersLive);
+  const othersTail =
+    othersPartial !== undefined
+      ? othersPartial.trim()
+      : extractLiveTail(sorted, "Others", othersLive);
   if (othersTail) {
     paragraphs.push(`Others: ${othersTail}`);
   }
 
-  const youTail = extractLiveTail(sorted, "You", youLive);
+  const youTail =
+    youPartial !== undefined
+      ? youPartial.trim()
+      : extractLiveTail(sorted, "You", youLive);
   if (youTail) {
     paragraphs.push(`You: ${youTail}`);
   }

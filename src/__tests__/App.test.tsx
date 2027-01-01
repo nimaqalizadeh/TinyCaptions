@@ -77,4 +77,56 @@ describe("Caption Overlay Compact Bar", () => {
     );
     expect(screen.getByRole("button", { name: /start/i })).toBeInTheDocument();
   });
+
+  it("hydrates initial Session status on mount and disables the Start/Stop button while finalizing", async () => {
+    const bridge = new FakeBackendBridge();
+    bridge.emitSessionStatus({
+      state: "listening",
+      remoteSource: "BlackHole 2ch",
+      localSource: null,
+      error: null,
+    });
+    render(<App bridge={bridge} />);
+
+    expect(await screen.findByText(/listening/i)).toBeInTheDocument();
+    const stopBtn = screen.getByRole("button", { name: /stop session/i });
+    expect(stopBtn).toBeEnabled();
+
+    act(() => {
+      bridge.emitSessionStatus({
+        state: "finalizing",
+        remoteSource: "BlackHole 2ch",
+        localSource: null,
+        error: null,
+      });
+    });
+
+    expect(screen.getByText(/finalizing/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /start session/i })).toBeDisabled();
+  });
+
+  it("renders a subtle audio level indicator while listening and updates from audio-level events", async () => {
+    const user = userEvent.setup();
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+
+    // Not shown while idle
+    expect(screen.queryByLabelText(/audio level/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /start session/i }));
+
+    const meter = screen.getByLabelText(/audio level/i);
+    expect(meter).toBeInTheDocument();
+    expect(meter).toHaveAttribute("data-others-level", "0.00");
+
+    act(() => {
+      bridge.emitAudioLevel({ others: 0.65, you: 0.25 });
+    });
+
+    expect(meter).toHaveAttribute("data-others-level", "0.65");
+    expect(meter).toHaveAttribute("data-you-level", "0.25");
+
+    await user.click(screen.getByRole("button", { name: /stop session/i }));
+    expect(screen.queryByLabelText(/audio level/i)).not.toBeInTheDocument();
+  });
 });
