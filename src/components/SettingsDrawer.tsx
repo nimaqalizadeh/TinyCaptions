@@ -30,6 +30,7 @@ export interface SettingsDrawerProps {
   onUpdateSettings: (next: AppSettings) => void;
   onUpdateShortcuts: (shortcuts: ShortcutSettings) => Promise<void>;
   onToggleScreenShareProtection: (enabled: boolean) => void;
+  onOpenArchiveDir?: () => void;
   onClose: () => void;
 }
 
@@ -41,6 +42,7 @@ export function SettingsDrawer({
   onUpdateSettings,
   onUpdateShortcuts,
   onToggleScreenShareProtection,
+  onOpenArchiveDir,
   onClose,
 }: SettingsDrawerProps) {
   const [contextText, setContextText] = useState(() =>
@@ -290,20 +292,31 @@ export function SettingsDrawer({
         <label htmlFor="archive-dir-input" className="settings-label">
           Session Archive Folder
         </label>
-        <input
-          id="archive-dir-input"
-          aria-label="Session Archive Folder"
-          type="text"
-          className="settings-input"
-          placeholder="~/Documents/TinyCaptions"
-          value={settings.archiveDir}
-          onChange={(e) =>
-            onUpdateSettings({
-              ...settings,
-              archiveDir: e.target.value,
-            })
-          }
-        />
+        <div className="settings-row">
+          <input
+            id="archive-dir-input"
+            aria-label="Session Archive Folder"
+            type="text"
+            className="settings-input"
+            placeholder="~/Documents/TinyCaptions"
+            value={settings.archiveDir}
+            onChange={(e) =>
+              onUpdateSettings({
+                ...settings,
+                archiveDir: e.target.value,
+              })
+            }
+          />
+          {onOpenArchiveDir ? (
+            <button
+              type="button"
+              className="overlay-button"
+              onClick={onOpenArchiveDir}
+            >
+              Open
+            </button>
+          ) : null}
+        </div>
         <label className="settings-checkbox-row" htmlFor="save-audio-wav-toggle">
           <input
             id="save-audio-wav-toggle"

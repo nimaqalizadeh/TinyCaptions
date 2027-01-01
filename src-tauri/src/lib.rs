@@ -493,6 +493,41 @@ fn copy_to_clipboard(app: AppHandle, text: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to copy transcript to clipboard: {e}"))
 }
 
+#[tauri::command]
+fn open_archive_dir(state: State<'_, AppState>, path: Option<String>) -> Result<(), String> {
+    let raw = path
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| state.settings.get().archive_dir);
+    let dir = settings::expand_archive_dir(&raw);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to prepare Session Archive folder: {e}"))?;
+
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&dir);
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(&dir);
+        c
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&dir);
+        c
+    };
+
+    cmd.spawn()
+        .map_err(|e| format!("Failed to open Session Archive folder: {e}"))?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -614,6 +649,7 @@ pub fn run() {
             start_session,
             stop_session,
             copy_to_clipboard,
+            open_archive_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TinyCaptions");

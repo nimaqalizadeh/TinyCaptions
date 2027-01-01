@@ -41,6 +41,7 @@ export class FakeBackendBridge implements BackendBridge {
   ];
   public settings: AppSettings = cloneSettings(DEFAULT_SETTINGS);
   public listAudioSourcesCalls = 0;
+  public openArchiveDirCalls: Array<string | undefined> = [];
   public updateSettingsCalls: AppSettings[] = [];
   public updateShortcutsCalls: ShortcutSettings[] = [];
   public setViewModeCalls: ViewMode[] = [];
@@ -253,6 +254,10 @@ export class FakeBackendBridge implements BackendBridge {
 
   async copyToClipboard(text: string): Promise<void> {
     this.copiedTexts.push(text);
+  }
+
+  async openArchiveDir(path?: string): Promise<void> {
+    this.openArchiveDirCalls.push(path);
   }
 
   async startDragging(): Promise<void> {

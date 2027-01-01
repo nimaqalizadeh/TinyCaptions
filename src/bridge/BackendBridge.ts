@@ -57,6 +57,7 @@ export interface BackendBridge {
     handler: (payload: AudioLevelPayload) => void
   ): Promise<UnlistenFn>;
   copyToClipboard(text: string): Promise<void>;
+  openArchiveDir(path?: string): Promise<void>;
   startDragging(): Promise<void>;
 }
 
@@ -176,6 +177,10 @@ export class TauriBackendBridge implements BackendBridge {
 
   async copyToClipboard(text: string): Promise<void> {
     await invoke<void>("copy_to_clipboard", { text });
+  }
+
+  async openArchiveDir(path?: string): Promise<void> {
+    await invoke<void>("open_archive_dir", { path: path ?? null });
   }
 
   async startDragging(): Promise<void> {

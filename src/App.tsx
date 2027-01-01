@@ -18,6 +18,7 @@ import {
   CheckIcon,
   CompactBarIcon,
   CopyIcon,
+  FolderIcon,
   HideEyeIcon,
   LockIcon,
   MiniPillIcon,
@@ -353,6 +354,17 @@ export function App({ bridge }: AppProps) {
       status.lastArchive.directory
     : null;
 
+  async function handleOpenArchiveDir(targetPath?: string) {
+    try {
+      await bridge.openArchiveDir(
+        targetPath ?? status.lastArchive?.directory ?? settings.archiveDir
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStatus((prev) => ({ ...prev, error: message }));
+    }
+  }
+
   function handleToggleShowYou() {
     handleUpdateSettings({
       ...settings,
@@ -550,6 +562,15 @@ export function App({ bridge }: AppProps) {
 
           <button
             type="button"
+            className="overlay-button icon-button"
+            aria-label="Open Archive Folder"
+            title="Open Session Archive Folder"
+            onClick={() => void handleOpenArchiveDir()}
+          >
+            <FolderIcon />
+          </button>
+          <button
+            type="button"
             className={`overlay-button icon-button${copied ? " is-active" : ""}`}
             aria-label={copied ? "Copied!" : "Copy Transcript"}
             title={copied ? "Copied!" : "Copy Transcript"}
@@ -631,6 +652,7 @@ export function App({ bridge }: AppProps) {
           onToggleScreenShareProtection={(enabled) =>
             void handleToggleScreenShareProtection(enabled)
           }
+          onOpenArchiveDir={() => void handleOpenArchiveDir(settings.archiveDir)}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}
