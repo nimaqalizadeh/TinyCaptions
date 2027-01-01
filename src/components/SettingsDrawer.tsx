@@ -22,6 +22,7 @@ export interface SettingsDrawerProps {
   refreshingSources: boolean;
   onRefreshSources: () => void;
   onUpdateSettings: (next: AppSettings) => void;
+  onToggleScreenShareProtection: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -31,6 +32,7 @@ export function SettingsDrawer({
   refreshingSources,
   onRefreshSources,
   onUpdateSettings,
+  onToggleScreenShareProtection,
   onClose,
 }: SettingsDrawerProps) {
   const [contextText, setContextText] = useState(() =>
@@ -237,6 +239,18 @@ export function SettingsDrawer({
             }
           />
         </div>
+      </div>
+
+      <div className="settings-field">
+        <label className="settings-checkbox-row" htmlFor="screen-share-toggle">
+          <input
+            id="screen-share-toggle"
+            type="checkbox"
+            checked={settings.hideFromScreenShare}
+            onChange={(e) => onToggleScreenShareProtection(e.target.checked)}
+          />
+          <span className="settings-label">Hide from Screen Share</span>
+        </label>
       </div>
     </section>
   );

@@ -98,6 +98,7 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
             ],
             font_size: 24,
             background_opacity: 0.72,
+            ..AppSettings::default()
         })
         .expect("updating settings should persist to disk");
 

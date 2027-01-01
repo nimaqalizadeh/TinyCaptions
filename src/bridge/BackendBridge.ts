@@ -5,18 +5,30 @@ import type {
   AppSettings,
   AudioSourceInfo,
   SessionStatusPayload,
+  SidebarDock,
+  SnapPreset,
   StartSessionOptions,
   TranscriptUpdatePayload,
   UnlistenFn,
+  ViewMode,
 } from "./types";
 
 export const EVENT_TRANSCRIPT_UPDATE = "transcript-update";
 export const EVENT_SESSION_STATUS = "session-status";
+export const EVENT_CLICK_THROUGH_CHANGED = "click-through-changed";
 
 export interface BackendBridge {
   listAudioSources(): Promise<AudioSourceInfo[]>;
   getSettings(): Promise<AppSettings>;
   updateSettings(settings: AppSettings): Promise<AppSettings>;
+  setViewMode(viewMode: ViewMode): Promise<AppSettings>;
+  snapWindow(preset: SnapPreset): Promise<AppSettings>;
+  setSidebarDock(dock: SidebarDock): Promise<AppSettings>;
+  setClickThrough(locked: boolean): Promise<boolean>;
+  onClickThroughChanged(
+    handler: (locked: boolean) => void
+  ): Promise<UnlistenFn>;
+  setContentProtected(enabled: boolean): Promise<AppSettings>;
   getSessionStatus(): Promise<SessionStatusPayload>;
   startSession(options?: StartSessionOptions): Promise<SessionStatusPayload>;
   stopSession(): Promise<SessionStatusPayload>;
@@ -40,6 +52,34 @@ export class TauriBackendBridge implements BackendBridge {
 
   async updateSettings(settings: AppSettings): Promise<AppSettings> {
     return invoke<AppSettings>("update_settings", { settings });
+  }
+
+  async setViewMode(viewMode: ViewMode): Promise<AppSettings> {
+    return invoke<AppSettings>("set_view_mode", { viewMode });
+  }
+
+  async snapWindow(preset: SnapPreset): Promise<AppSettings> {
+    return invoke<AppSettings>("snap_window", { preset });
+  }
+
+  async setSidebarDock(dock: SidebarDock): Promise<AppSettings> {
+    return invoke<AppSettings>("set_sidebar_dock", { dock });
+  }
+
+  async setClickThrough(locked: boolean): Promise<boolean> {
+    return invoke<boolean>("set_click_through", { locked });
+  }
+
+  async onClickThroughChanged(
+    handler: (locked: boolean) => void
+  ): Promise<UnlistenFn> {
+    return listen<boolean>(EVENT_CLICK_THROUGH_CHANGED, (event) => {
+      handler(event.payload);
+    });
+  }
+
+  async setContentProtected(enabled: boolean): Promise<AppSettings> {
+    return invoke<AppSettings>("set_content_protected", { enabled });
   }
 
   async getSessionStatus(): Promise<SessionStatusPayload> {
