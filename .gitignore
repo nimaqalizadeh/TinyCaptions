@@ -2,3 +2,17 @@
 skills-lock.json
 .worktrees/
 
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Bundled TinyASR model weights (fetched by scripts/fetch-models.sh)
+src-tauri/resources/models/
+
+# OS & editor junk
+.DS_Store
+*.log
+
+

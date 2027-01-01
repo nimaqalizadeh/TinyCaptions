@@ -1,0 +1,99 @@
+import type { BackendBridge } from "./BackendBridge";
+import type {
+  AudioSourceInfo,
+  SessionStatusPayload,
+  StartSessionOptions,
+  TranscriptUpdatePayload,
+  UnlistenFn,
+} from "./types";
+
+export class FakeBackendBridge implements BackendBridge {
+  public audioSources: AudioSourceInfo[] = [
+    { name: "BlackHole 2ch", isDefault: false },
+    { name: "Built-in Microphone", isDefault: true },
+  ];
+  public startCalls: Array<StartSessionOptions | undefined> = [];
+  public stopCalls = 0;
+  public dragCalls = 0;
+  public startError: string | null = null;
+
+  private status: SessionStatusPayload = {
+    state: "idle",
+    remoteSource: null,
+    error: null,
+  };
+  private transcriptHandlers = new Set<
+    (payload: TranscriptUpdatePayload) => void
+  >();
+  private statusHandlers = new Set<(payload: SessionStatusPayload) => void>();
+
+  async listAudioSources(): Promise<AudioSourceInfo[]> {
+    return [...this.audioSources];
+  }
+
+  async getSessionStatus(): Promise<SessionStatusPayload> {
+    return { ...this.status };
+  }
+
+  async startSession(
+    options?: StartSessionOptions
+  ): Promise<SessionStatusPayload> {
+    this.startCalls.push(options);
+    if (this.startError) {
+      throw new Error(this.startError);
+    }
+    this.status = {
+      state: "listening",
+      remoteSource: options?.remoteSource ?? "BlackHole 2ch",
+      error: null,
+    };
+    this.emitSessionStatus(this.status);
+    return { ...this.status };
+  }
+
+  async stopSession(): Promise<SessionStatusPayload> {
+    this.stopCalls += 1;
+    this.status = {
+      state: "idle",
+      remoteSource: null,
+      error: null,
+    };
+    this.emitSessionStatus(this.status);
+    return { ...this.status };
+  }
+
+  async onTranscriptUpdate(
+    handler: (payload: TranscriptUpdatePayload) => void
+  ): Promise<UnlistenFn> {
+    this.transcriptHandlers.add(handler);
+    return () => {
+      this.transcriptHandlers.delete(handler);
+    };
+  }
+
+  async onSessionStatus(
+    handler: (payload: SessionStatusPayload) => void
+  ): Promise<UnlistenFn> {
+    this.statusHandlers.add(handler);
+    return () => {
+      this.statusHandlers.delete(handler);
+    };
+  }
+
+  async startDragging(): Promise<void> {
+    this.dragCalls += 1;
+  }
+
+  emitTranscriptUpdate(payload: TranscriptUpdatePayload): void {
+    for (const handler of this.transcriptHandlers) {
+      handler(payload);
+    }
+  }
+
+  emitSessionStatus(payload: SessionStatusPayload): void {
+    this.status = { ...payload };
+    for (const handler of this.statusHandlers) {
+      handler({ ...payload });
+    }
+  }
+}
