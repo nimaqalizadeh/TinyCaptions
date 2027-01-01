@@ -4,23 +4,22 @@ pub mod audio;
 pub mod overlay;
 pub mod settings;
 pub mod shortcuts;
+pub mod transcript;
 pub mod tray;
 
 use asr::{SessionController, SessionState, SessionStatusPayload, StartSessionRequest};
 use audio::{AudioSourceInfo, CpalAudioDeviceProvider};
 use overlay::{
-    apply_min_size_for_view_mode, apply_window_bounds, compute_sidebar_bounds, compute_snap_bounds,
-    compute_view_mode_bounds, configure_overlay_window, work_area_for_window,
+    apply_min_size_for_view_mode, apply_window_bounds, compute_view_mode_bounds,
+    configure_overlay_window, work_area_for_window,
 };
-use settings::{
-    AppSettings, SettingsStore, ShortcutSettings, SidebarDock, SnapPreset, ViewMode, WindowBounds,
-};
+use settings::{AppSettings, SettingsStore, ShortcutSettings, ViewMode, WindowBounds};
 use shortcuts::{ShortcutAction, ShortcutManager, TauriShortcutRegistrar};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
 use tray::{
@@ -48,7 +47,7 @@ struct AppState {
     overlay_visible: AtomicBool,
     previous_view_mode: Mutex<ViewMode>,
     applying_bounds: AtomicBool,
-    bounds_tx: mpsc::Sender<WindowBounds>,
+    bounds_tx: mpsc::Sender<(ViewMode, WindowBounds)>,
 }
 
 pub fn resolve_settings_path(app: &AppHandle) -> PathBuf {
@@ -108,6 +107,12 @@ fn sync_tray(state: &AppState) {
     }
 }
 
+fn publish_settings(app: &AppHandle, state: &AppState, saved: AppSettings) -> AppSettings {
+    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
+    sync_tray(state);
+    saved
+}
+
 fn resolve_previous_view_mode(state: &AppState) -> ViewMode {
     let prev = *state.previous_view_mode.lock().unwrap();
     if prev == ViewMode::MiniPill {
@@ -142,31 +147,34 @@ fn set_view_mode_impl(
     state: &AppState,
     view_mode: ViewMode,
 ) -> Result<AppSettings, String> {
-    let mut next = state.settings.get();
-    if view_mode == ViewMode::MiniPill && next.view_mode != ViewMode::MiniPill {
-        *state.previous_view_mode.lock().unwrap() = next.view_mode;
-    } else if view_mode != ViewMode::MiniPill {
+    let current = state.settings.get();
+    if view_mode != ViewMode::MiniPill {
         *state.previous_view_mode.lock().unwrap() = view_mode;
+    } else if current.view_mode != ViewMode::MiniPill {
+        *state.previous_view_mode.lock().unwrap() = current.view_mode;
     }
 
-    if let Some(current_bounds) = capture_current_bounds(app) {
-        next.view_mode_bounds.set(next.view_mode, current_bounds);
-    }
-    next.view_mode = view_mode;
-
+    let leaving_bounds = capture_current_bounds(app);
+    let mut entering_bounds = None;
     if let Some(win) = app.get_webview_window("main") {
         apply_min_size_for_view_mode(&win, view_mode);
         if let Some(work) = work_area_for_window(&win) {
-            let target = compute_view_mode_bounds(view_mode, &next, work);
+            let target = compute_view_mode_bounds(view_mode, &current, work);
             apply_bounds_guarded(app, state, target)?;
-            next.view_mode_bounds.set(view_mode, target);
+            entering_bounds = Some(target);
         }
     }
 
-    let saved = state.settings.update(next)?;
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    sync_tray(state);
-    Ok(saved)
+    let saved = state.settings.modify(|s| {
+        if let Some(bounds) = leaving_bounds {
+            s.view_mode_bounds.set(s.view_mode, bounds);
+        }
+        s.view_mode = view_mode;
+        if let Some(bounds) = entering_bounds {
+            s.view_mode_bounds.set(view_mode, bounds);
+        }
+    })?;
+    Ok(publish_settings(app, state, saved))
 }
 
 fn toggle_mini_pill_impl(app: &AppHandle, state: &AppState) -> Result<AppSettings, String> {
@@ -194,54 +202,56 @@ fn set_click_through_impl(
     Ok(locked)
 }
 
-fn start_session_impl(
-    app: &AppHandle,
-    state: &AppState,
-    remote_source: Option<String>,
-    local_source_enabled: Option<bool>,
-    local_source: Option<String>,
-    context_words: Option<Vec<String>>,
-) -> Result<SessionStatusPayload, String> {
+fn toggle_overlay_impl(app: &AppHandle, state: &AppState) {
+    let next_visible = !state.overlay_visible.load(Ordering::SeqCst);
+    let _ = set_overlay_visible_impl(app, state, next_visible);
+}
+
+fn handle_session_status(app: &AppHandle, status: SessionStatusPayload) {
+    let _ = app.emit(EVENT_SESSION_STATUS, status);
+    // Audio threads report errors here too. Queue the rest on the main thread, where
+    // Sessions start and stop, so this never blocks an audio thread.
+    let main_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = main_app.state::<AppState>();
+        sync_tray(&state);
+        // Without its Remote Source a Session is over: save it and release the
+        // Local Source. Does nothing when no Session is running.
+        if state.controller.status().state == SessionState::Error {
+            let _ = state.controller.stop_session();
+        }
+    });
+}
+
+fn start_session_impl(app: &AppHandle, state: &AppState) -> Result<SessionStatusPayload, String> {
     let persisted = state.settings.get();
     let app_transcript = app.clone();
     let app_status = app.clone();
     let app_level = app.clone();
-    let result = state.controller.start_session_with_audio_level(
+    state.controller.start_session_with_audio_level(
         StartSessionRequest {
-            remote_source: remote_source.or(Some(persisted.remote_source)),
-            local_source_enabled: local_source_enabled.unwrap_or(persisted.local_source_enabled),
-            local_source: local_source.or(persisted.local_source),
-            context_words: context_words.unwrap_or(persisted.context_words),
+            remote_source: Some(persisted.remote_source),
+            local_source_enabled: persisted.local_source_enabled,
+            local_source: persisted.local_source,
+            context_words: persisted.context_words,
             archive_dir: Some(persisted.archive_dir),
             save_audio_wav: persisted.save_audio_wav,
         },
         Arc::new(move |payload| {
             let _ = app_transcript.emit(EVENT_TRANSCRIPT_UPDATE, payload);
         }),
-        Arc::new(move |status| {
-            let _ = app_status.emit(EVENT_SESSION_STATUS, status);
-            let app_state = app_status.state::<AppState>();
-            sync_tray(&app_state);
-        }),
+        Arc::new(move |status| handle_session_status(&app_status, status)),
         Some(Arc::new(move |level| {
             let _ = app_level.emit(EVENT_AUDIO_LEVEL, level);
         })),
-    );
-    sync_tray(state);
-    result
-}
-
-fn stop_session_impl(state: &AppState) -> Result<SessionStatusPayload, String> {
-    let result = state.controller.stop_session();
-    sync_tray(state);
-    result
+    )
 }
 
 fn toggle_session_impl(app: &AppHandle, state: &AppState) {
     if state.controller.status().state == SessionState::Listening {
-        let _ = stop_session_impl(state);
+        let _ = state.controller.stop_session();
     } else {
-        let _ = start_session_impl(app, state, None, None, None, None);
+        let _ = start_session_impl(app, state);
     }
 }
 
@@ -263,10 +273,7 @@ fn handle_tray_menu_event(app: &AppHandle, menu_id: &str) {
     let state = app.state::<AppState>();
     match menu_id {
         TRAY_TOGGLE_SESSION => toggle_session_impl(app, &state),
-        TRAY_TOGGLE_OVERLAY => {
-            let next_visible = !state.overlay_visible.load(Ordering::SeqCst);
-            let _ = set_overlay_visible_impl(app, &state, next_visible);
-        }
+        TRAY_TOGGLE_OVERLAY => toggle_overlay_impl(app, &state),
         TRAY_VIEW_COMPACT_BAR => {
             let _ = set_view_mode_impl(app, &state, ViewMode::CompactBar);
         }
@@ -280,10 +287,7 @@ fn handle_tray_menu_event(app: &AppHandle, menu_id: &str) {
             let _ = set_click_through_impl(app, &state, false);
         }
         TRAY_OPEN_SETTINGS => open_settings_impl(app, &state),
-        TRAY_QUIT => {
-            let _ = stop_session_impl(&state);
-            app.exit(0);
-        }
+        TRAY_QUIT => app.exit(0),
         _ => {}
     }
 }
@@ -292,10 +296,7 @@ fn handle_shortcut_action(app: &AppHandle, action: ShortcutAction) {
     let state = app.state::<AppState>();
     match action {
         ShortcutAction::ToggleSession => toggle_session_impl(app, &state),
-        ShortcutAction::ToggleOverlay => {
-            let next_visible = !state.overlay_visible.load(Ordering::SeqCst);
-            let _ = set_overlay_visible_impl(app, &state, next_visible);
-        }
+        ShortcutAction::ToggleOverlay => toggle_overlay_impl(app, &state),
         ShortcutAction::ToggleMiniPill => {
             let _ = toggle_mini_pill_impl(app, &state);
         }
@@ -321,13 +322,23 @@ fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let saved = state.settings.update(settings)?;
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_content_protected(saved.hide_from_screen_share);
+    let previous = state.settings.get();
+    let saved = state.settings.update_preferences(settings)?;
+    let sources = |s: &AppSettings| {
+        (
+            s.remote_source.clone(),
+            s.local_source_enabled,
+            s.local_source.clone(),
+        )
+    };
+    if sources(&previous) != sources(&saved) {
+        state.controller.switch_sources(
+            &saved.remote_source,
+            saved.local_source_enabled,
+            saved.local_source.as_deref(),
+        );
     }
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    sync_tray(&state);
-    Ok(saved)
+    Ok(publish_settings(&app, &state, saved))
 }
 
 #[tauri::command]
@@ -338,11 +349,8 @@ fn update_shortcuts(
 ) -> Result<AppSettings, String> {
     let registrar = TauriShortcutRegistrar::new(&app);
     let applied = state.shortcuts.apply_shortcuts(&registrar, &shortcuts)?;
-    let mut next = state.settings.get();
-    next.shortcuts = applied;
-    let saved = state.settings.update(next)?;
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    Ok(saved)
+    let saved = state.settings.modify(|s| s.shortcuts = applied)?;
+    Ok(publish_settings(&app, &state, saved))
 }
 
 #[tauri::command]
@@ -355,66 +363,8 @@ fn set_view_mode(
 }
 
 #[tauri::command]
-fn snap_window(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    preset: SnapPreset,
-) -> Result<AppSettings, String> {
-    let mut next = state.settings.get();
-    next.snap_preset = preset;
-    next.view_mode = ViewMode::CompactBar;
-    *state.previous_view_mode.lock().unwrap() = ViewMode::CompactBar;
-
-    if let Some(win) = app.get_webview_window("main") {
-        if let Some(work) = work_area_for_window(&win) {
-            let size = win
-                .outer_size()
-                .map(|s| (s.width, s.height))
-                .unwrap_or_else(|_| {
-                    let b = compute_view_mode_bounds(ViewMode::CompactBar, &next, work);
-                    (b.width, b.height)
-                });
-            let snapped = compute_snap_bounds(preset, work, size);
-            apply_bounds_guarded(&app, &state, snapped)?;
-            next.view_mode_bounds.set(ViewMode::CompactBar, snapped);
-        }
-    }
-
-    let saved = state.settings.update(next)?;
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    sync_tray(&state);
-    Ok(saved)
-}
-
-#[tauri::command]
-fn set_sidebar_dock(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    dock: SidebarDock,
-) -> Result<AppSettings, String> {
-    let mut next = state.settings.get();
-    next.sidebar_dock = dock;
-
-    if next.view_mode == ViewMode::TranscriptSidebar {
-        if let Some(win) = app.get_webview_window("main") {
-            if let Some(work) = work_area_for_window(&win) {
-                let preferred_w = next.view_mode_bounds.transcript_sidebar.map(|b| b.width);
-                let bounds = compute_sidebar_bounds(dock, work, preferred_w);
-                apply_bounds_guarded(&app, &state, bounds)?;
-                next.view_mode_bounds
-                    .set(ViewMode::TranscriptSidebar, bounds);
-            }
-        }
-    }
-
-    let saved = state.settings.update(next)?;
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    Ok(saved)
-}
-
-#[tauri::command]
-fn get_click_through(state: State<'_, AppState>) -> bool {
-    state.click_through.load(Ordering::SeqCst)
+fn toggle_mini_pill(app: AppHandle, state: State<'_, AppState>) -> Result<AppSettings, String> {
+    toggle_mini_pill_impl(&app, &state)
 }
 
 #[tauri::command]
@@ -424,11 +374,6 @@ fn set_click_through(
     locked: bool,
 ) -> Result<bool, String> {
     set_click_through_impl(&app, &state, locked)
-}
-
-#[tauri::command]
-fn get_overlay_visible(state: State<'_, AppState>) -> bool {
-    state.overlay_visible.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -450,11 +395,10 @@ fn set_content_protected(
         win.set_content_protected(enabled)
             .map_err(|e| format!("Failed to update screen-share protection: {e}"))?;
     }
-    let mut next = state.settings.get();
-    next.hide_from_screen_share = enabled;
-    let saved = state.settings.update(next)?;
-    let _ = app.emit(EVENT_SETTINGS_CHANGED, saved.clone());
-    Ok(saved)
+    let saved = state
+        .settings
+        .modify(|s| s.hide_from_screen_share = enabled)?;
+    Ok(publish_settings(&app, &state, saved))
 }
 
 #[tauri::command]
@@ -466,24 +410,13 @@ fn get_session_status(state: State<'_, AppState>) -> SessionStatusPayload {
 fn start_session(
     app: AppHandle,
     state: State<'_, AppState>,
-    remote_source: Option<String>,
-    local_source_enabled: Option<bool>,
-    local_source: Option<String>,
-    context_words: Option<Vec<String>>,
 ) -> Result<SessionStatusPayload, String> {
-    start_session_impl(
-        &app,
-        &state,
-        remote_source,
-        local_source_enabled,
-        local_source,
-        context_words,
-    )
+    start_session_impl(&app, &state)
 }
 
 #[tauri::command]
 fn stop_session(state: State<'_, AppState>) -> Result<SessionStatusPayload, String> {
-    stop_session_impl(&state)
+    state.controller.stop_session()
 }
 
 #[tauri::command]
@@ -570,7 +503,7 @@ pub fn run() {
             )
             .ok();
 
-            let (bounds_tx, bounds_rx) = mpsc::channel::<WindowBounds>();
+            let (bounds_tx, bounds_rx) = mpsc::channel::<(ViewMode, WindowBounds)>();
             let debounced_settings = Arc::clone(&settings);
             let _ = std::thread::Builder::new()
                 .name("bounds-persist-debouncer".into())
@@ -583,10 +516,10 @@ pub fn run() {
                                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                             }
                         }
-                        let mut next = debounced_settings.get();
-                        if next.view_mode_bounds.get(next.view_mode) != Some(latest) {
-                            next.view_mode_bounds.set(next.view_mode, latest);
-                            let _ = debounced_settings.update(next);
+                        let (mode, bounds) = latest;
+                        if debounced_settings.get().view_mode_bounds.get(mode) != Some(bounds) {
+                            let _ = debounced_settings
+                                .modify(|s| s.view_mode_bounds.set(mode, bounds));
                         }
                     }
                 });
@@ -628,7 +561,7 @@ pub fn run() {
                     return;
                 }
                 if let Some(bounds) = capture_current_bounds(app) {
-                    let _ = state.bounds_tx.send(bounds);
+                    let _ = state.bounds_tx.send((state.settings.get().view_mode, bounds));
                 }
             }
         })
@@ -638,11 +571,8 @@ pub fn run() {
             update_settings,
             update_shortcuts,
             set_view_mode,
-            snap_window,
-            set_sidebar_dock,
-            get_click_through,
+            toggle_mini_pill,
             set_click_through,
-            get_overlay_visible,
             set_overlay_visible,
             set_content_protected,
             get_session_status,
@@ -651,6 +581,12 @@ pub fn run() {
             copy_to_clipboard,
             open_archive_dir,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running TinyCaptions");
+        .build(tauri::generate_context!())
+        .expect("error while building TinyCaptions")
+        .run(|app, event| {
+            // Every way of quitting ends here, including Cmd+Q and the Dock menu
+            if let RunEvent::Exit = event {
+                let _ = app.state::<AppState>().controller.stop_session();
+            }
+        });
 }

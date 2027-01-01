@@ -101,26 +101,6 @@ pub enum ViewMode {
     MiniPill,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum SnapPreset {
-    #[default]
-    Bottom,
-    Top,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum SidebarDock {
-    Left,
-    #[default]
-    Right,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowBounds {
@@ -167,8 +147,6 @@ pub struct AppSettings {
     pub font_size: u32,
     pub background_opacity: f32,
     pub view_mode: ViewMode,
-    pub snap_preset: SnapPreset,
-    pub sidebar_dock: SidebarDock,
     pub hide_from_screen_share: bool,
     pub view_mode_bounds: ViewModeBounds,
     pub archive_dir: String,
@@ -187,8 +165,6 @@ impl Default for AppSettings {
             font_size: DEFAULT_FONT_SIZE,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
             view_mode: ViewMode::CompactBar,
-            snap_preset: SnapPreset::Bottom,
-            sidebar_dock: SidebarDock::Right,
             hide_from_screen_share: true,
             view_mode_bounds: ViewModeBounds::default(),
             archive_dir: default_archive_dir(),
@@ -279,8 +255,35 @@ impl SettingsStore {
     }
 
     pub fn update(&self, next: AppSettings) -> Result<AppSettings, String> {
+        self.modify(|current| *current = next)
+    }
+
+    /// Saves what the Settings drawer and toolbar edit. Window geometry, View Mode,
+    /// screen-share protection and shortcuts change through their own commands, so a
+    /// frontend copy of them may be out of date and is ignored.
+    pub fn update_preferences(&self, next: AppSettings) -> Result<AppSettings, String> {
+        self.modify(|current| {
+            let previous = std::mem::replace(current, next);
+            current.view_mode = previous.view_mode;
+            current.view_mode_bounds = previous.view_mode_bounds;
+            current.hide_from_screen_share = previous.hide_from_screen_share;
+            current.shortcuts = previous.shortcuts;
+        })
+    }
+
+    /// Changes settings under the lock, so concurrent writers never lose an update.
+    pub fn modify(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings, String> {
+        let mut current = self.current.lock().unwrap();
+        let mut next = current.clone();
+        change(&mut next);
+        let next = next.sanitized();
+        self.persist(&next)?;
+        *current = next.clone();
+        Ok(next)
+    }
+
+    fn persist(&self, settings: &AppSettings) -> Result<(), String> {
         static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-        let sanitized = next.sanitized();
         let parent = self
             .path
             .parent()
@@ -288,7 +291,7 @@ impl SettingsStore {
             .unwrap_or_else(|| PathBuf::from("."));
         fs::create_dir_all(&parent)
             .map_err(|e| format!("Failed to create settings directory: {e}"))?;
-        let json = serde_json::to_string_pretty(&sanitized)
+        let json = serde_json::to_string_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
 
         let file_name = self
@@ -308,7 +311,6 @@ impl SettingsStore {
             return Err(format!("Failed to atomically replace settings file: {e}"));
         }
 
-        *self.current.lock().unwrap() = sanitized.clone();
-        Ok(sanitized)
+        Ok(())
     }
 }

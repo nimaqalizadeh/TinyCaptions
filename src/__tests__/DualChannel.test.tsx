@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS } from "../bridge/types";
+import { DEFAULT_SETTINGS, EMPTY_TRANSCRIPT } from "../bridge/types";
 
 describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
   it("renders separate labeled Others and You live slots so You speech never overwrites Others", async () => {
@@ -26,6 +26,7 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Let's review the release checklist.",
         youLive: "",
         turns: [],
@@ -34,6 +35,7 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Let's review the release checklist.",
         youLive: "Sounds good, I am ready.",
         turns: [
@@ -89,6 +91,7 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Remote speaker is talking.",
         youLive: "Initial local remark.",
         turns: [],
@@ -108,6 +111,7 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
     // Backend continues transcribing You while hidden in Compact Bar
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Remote speaker is talking.",
         youLive: "Updated local remark while hidden.",
         turns: [

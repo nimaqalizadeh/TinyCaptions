@@ -1,7 +1,7 @@
 pub mod resampler;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, StreamConfig};
+use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 use std::thread;
@@ -21,11 +21,11 @@ pub fn resolve_default_local_source(
     sources: &[AudioSourceInfo],
     remote_source: &str,
 ) -> Option<String> {
-    if let Some(default_mic) = sources
+    if let Some(default_source) = sources
         .iter()
         .find(|s| s.is_default && !is_loopback_source(&s.name) && s.name != remote_source)
     {
-        return Some(default_mic.name.clone());
+        return Some(default_source.name.clone());
     }
     sources
         .iter()
@@ -72,6 +72,32 @@ fn format_audio_error(source_name: &str, raw_err: &str) -> String {
     } else {
         format!("Audio Source {source_name} error: {raw_err}")
     }
+}
+
+fn build_capture_stream<T>(
+    device: &cpal::Device,
+    config: &StreamConfig,
+    mut on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let sample_rate = config.sample_rate.0;
+    let channels = config.channels;
+    device.build_input_stream(
+        config,
+        move |data: &[T], _| {
+            on_audio(RawAudioChunk {
+                samples: data.iter().map(|&s| f32::from_sample_(s)).collect(),
+                sample_rate,
+                channels,
+            });
+        },
+        on_error,
+        None,
+    )
 }
 
 struct CpalCaptureHandle {
@@ -131,7 +157,7 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
     fn open_capture(
         &self,
         source_name: &str,
-        mut on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
         mut on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String> {
         let target_name = source_name.to_string();
@@ -175,8 +201,6 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
                 };
 
                 let sample_format = supported.sample_format();
-                let channels = supported.channels();
-                let sample_rate = supported.sample_rate().0;
                 let config: StreamConfig = supported.into();
 
                 let err_source_name = target_name.clone();
@@ -187,61 +211,18 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
                 };
 
                 let stream_res = match sample_format {
-                    SampleFormat::F32 => device.build_input_stream(
-                        &config,
-                        move |data: &[f32], _| {
-                            on_audio(RawAudioChunk {
-                                samples: data.to_vec(),
-                                sample_rate,
-                                channels,
-                            });
-                        },
-                        err_fn,
-                        None,
-                    ),
-                    SampleFormat::I16 => device.build_input_stream(
-                        &config,
-                        move |data: &[i16], _| {
-                            let samples = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                            on_audio(RawAudioChunk {
-                                samples,
-                                sample_rate,
-                                channels,
-                            });
-                        },
-                        err_fn,
-                        None,
-                    ),
-                    SampleFormat::I32 => device.build_input_stream(
-                        &config,
-                        move |data: &[i32], _| {
-                            let samples =
-                                data.iter().map(|&s| s as f32 / 2_147_483_648.0).collect();
-                            on_audio(RawAudioChunk {
-                                samples,
-                                sample_rate,
-                                channels,
-                            });
-                        },
-                        err_fn,
-                        None,
-                    ),
-                    SampleFormat::U16 => device.build_input_stream(
-                        &config,
-                        move |data: &[u16], _| {
-                            let samples = data
-                                .iter()
-                                .map(|&s| (s as f32 / 32768.0) - 1.0)
-                                .collect();
-                            on_audio(RawAudioChunk {
-                                samples,
-                                sample_rate,
-                                channels,
-                            });
-                        },
-                        err_fn,
-                        None,
-                    ),
+                    SampleFormat::F32 => {
+                        build_capture_stream::<f32>(&device, &config, on_audio, err_fn)
+                    }
+                    SampleFormat::I16 => {
+                        build_capture_stream::<i16>(&device, &config, on_audio, err_fn)
+                    }
+                    SampleFormat::I32 => {
+                        build_capture_stream::<i32>(&device, &config, on_audio, err_fn)
+                    }
+                    SampleFormat::U16 => {
+                        build_capture_stream::<u16>(&device, &config, on_audio, err_fn)
+                    }
                     fmt => {
                         let _ = ready_tx.send(Err(format!(
                             "Unsupported sample format on {target_name}: {fmt:?}"

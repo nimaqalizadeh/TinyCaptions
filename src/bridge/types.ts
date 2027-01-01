@@ -4,16 +4,6 @@ export type SessionState = "idle" | "listening" | "finalizing" | "error";
 
 export type ViewMode = "compactBar" | "transcriptSidebar" | "miniPill";
 
-export type SnapPreset =
-  | "bottom"
-  | "top"
-  | "topLeft"
-  | "topRight"
-  | "bottomLeft"
-  | "bottomRight";
-
-export type SidebarDock = "left" | "right";
-
 export interface WindowBounds {
   x: number;
   y: number;
@@ -30,13 +20,6 @@ export interface ViewModeBounds {
 export interface AudioSourceInfo {
   name: string;
   isDefault: boolean;
-}
-
-export interface StartSessionOptions {
-  remoteSource?: string;
-  localSourceEnabled?: boolean;
-  localSource?: string | null;
-  contextWords?: string[];
 }
 
 export interface SessionArchiveInfo {
@@ -62,8 +45,6 @@ export interface AppSettings {
   fontSize: number;
   backgroundOpacity: number;
   viewMode: ViewMode;
-  snapPreset: SnapPreset;
-  sidebarDock: SidebarDock;
   hideFromScreenShare: boolean;
   viewModeBounds: ViewModeBounds;
   archiveDir: string;
@@ -99,8 +80,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 18,
   backgroundOpacity: 0.86,
   viewMode: "compactBar",
-  snapPreset: "bottom",
-  sidebarDock: "right",
   hideFromScreenShare: true,
   viewModeBounds: { ...DEFAULT_VIEW_MODE_BOUNDS },
   archiveDir: DEFAULT_ARCHIVE_DIR,
@@ -135,10 +114,18 @@ export interface TranscriptTurn {
 export interface TranscriptUpdatePayload {
   othersLive: string;
   youLive: string;
-  othersPartial?: string;
-  youPartial?: string;
+  othersPartial: string;
+  youPartial: string;
   turns: TranscriptTurn[];
 }
+
+export const EMPTY_TRANSCRIPT: TranscriptUpdatePayload = {
+  othersLive: "",
+  youLive: "",
+  othersPartial: "",
+  youPartial: "",
+  turns: [],
+};
 
 export interface AudioLevelPayload {
   others: number;

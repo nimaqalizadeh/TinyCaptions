@@ -1,10 +1,11 @@
-use crate::archive::{write_session_archive, ArchiveInput, SessionArchiveInfo};
+use crate::archive::{write_session_archive, ArchiveInput, SessionArchiveInfo, ARCHIVE_SAMPLE_RATE};
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::{
     resolve_default_local_source, AudioDeviceProvider, CaptureHandle, RawAudioChunk,
     DEFAULT_REMOTE_SOURCE,
 };
 use crate::settings::{expand_archive_dir, sanitize_context_words};
+use crate::transcript::{ChannelOrigin, Speaker, TranscriptState, TranscriptUpdatePayload};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,19 +14,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tinyasr::{Event, Models, Options, Session, Word, DEFAULT_BEAM};
+use tinyasr::{Event, Models, Options, Session, DEFAULT_BEAM};
 
 pub const LANGUAGE_EN: &str = "en";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Speaker {
-    Others,
-    You,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionState {
+    #[default]
     Idle,
     Listening,
     Finalizing,
@@ -56,7 +52,7 @@ impl Default for StartSessionRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStatusPayload {
     pub state: SessionState,
@@ -64,56 +60,6 @@ pub struct SessionStatusPayload {
     pub local_source: Option<String>,
     pub error: Option<String>,
     pub last_archive: Option<SessionArchiveInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptWord {
-    pub text: String,
-    pub start: f32,
-    pub end: f32,
-    pub join: bool,
-}
-
-impl From<&Word> for TranscriptWord {
-    fn from(w: &Word) -> Self {
-        Self {
-            text: w.text.clone(),
-            start: w.start,
-            end: w.end,
-            join: w.join,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptTurn {
-    pub id: u64,
-    pub speaker: Speaker,
-    pub text: String,
-    pub start: f32,
-    pub end: f32,
-    pub words: Vec<TranscriptWord>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptUpdatePayload {
-    pub others_live: String,
-    pub you_live: String,
-    pub others_partial: String,
-    pub you_partial: String,
-    pub turns: Vec<TranscriptTurn>,
-}
-
-pub fn sort_turns_chronologically(turns: &mut [TranscriptTurn]) {
-    turns.sort_by(|a, b| {
-        a.start
-            .total_cmp(&b.start)
-            .then_with(|| a.end.total_cmp(&b.end))
-            .then_with(|| a.id.cmp(&b.id))
-    });
 }
 
 pub fn recommended_asr_threads() -> usize {
@@ -128,6 +74,15 @@ pub fn recommended_asr_threads() -> usize {
 pub struct AudioLevelPayload {
     pub others: f32,
     pub you: f32,
+}
+
+impl AudioLevelPayload {
+    fn level_mut(&mut self, speaker: Speaker) -> &mut f32 {
+        match speaker {
+            Speaker::Others => &mut self.others,
+            Speaker::You => &mut self.you,
+        }
+    }
 }
 
 pub type TranscriptCallback = Arc<dyn Fn(TranscriptUpdatePayload) + Send + Sync>;
@@ -158,10 +113,7 @@ impl AudioLevelTracker {
         let now = Instant::now();
         let to_emit = {
             let mut guard = self.state.lock().unwrap();
-            match speaker {
-                Speaker::Others => guard.0.others = rms,
-                Speaker::You => guard.0.you = rms,
-            }
+            *guard.0.level_mut(speaker) = rms;
             let should_emit = match guard.1 {
                 None => true,
                 Some(prev) => now.duration_since(prev) >= AUDIO_LEVEL_EMIT_INTERVAL,
@@ -178,6 +130,15 @@ impl AudioLevelTracker {
         }
     }
 
+    fn silence(&self, speaker: Speaker) {
+        let payload = {
+            let mut guard = self.state.lock().unwrap();
+            *guard.0.level_mut(speaker) = 0.0;
+            guard.0
+        };
+        (self.callback)(payload);
+    }
+
     fn reset_and_emit(&self) {
         let zero = AudioLevelPayload::default();
         {
@@ -187,17 +148,6 @@ impl AudioLevelTracker {
         }
         (self.callback)(zero);
     }
-}
-
-pub fn join_words(words: &[Word]) -> String {
-    let mut out = String::new();
-    for w in words {
-        if !out.is_empty() && !w.join {
-            out.push(' ');
-        }
-        out.push_str(&w.text);
-    }
-    out
 }
 
 pub fn load_shared_models(models_dir: &Path) -> Result<Arc<Models>, String> {
@@ -221,119 +171,9 @@ pub fn load_shared_models(models_dir: &Path) -> Result<Arc<Models>, String> {
     Ok(Arc::new(models))
 }
 
-#[derive(Default)]
-struct TranscriptState {
-    next_turn_id: u64,
-    turns: Vec<TranscriptTurn>,
-    others_partial: String,
-    you_partial: String,
-}
-
-impl TranscriptState {
-    fn partial_slot_mut(&mut self, speaker: Speaker) -> &mut String {
-        match speaker {
-            Speaker::Others => &mut self.others_partial,
-            Speaker::You => &mut self.you_partial,
-        }
-    }
-
-    fn sort_turns_chronologically(&mut self) {
-        sort_turns_chronologically(&mut self.turns);
-    }
-
-    fn push_words_as_turn(&mut self, speaker: Speaker, words: &[Word]) {
-        if words.is_empty() {
-            return;
-        }
-        let text = join_words(words);
-        if text.trim().is_empty() {
-            return;
-        }
-        let start = words.first().map(|w| w.start).unwrap_or(0.0);
-        let end = words.last().map(|w| w.end).unwrap_or(start);
-        self.next_turn_id += 1;
-        self.turns.push(TranscriptTurn {
-            id: self.next_turn_id,
-            speaker,
-            text,
-            start,
-            end,
-            words: words.iter().map(TranscriptWord::from).collect(),
-        });
-    }
-
-    fn apply_event(&mut self, speaker: Speaker, event: Event) -> bool {
-        match event {
-            Event::Partial { open, tail } => {
-                let mut combined = Vec::with_capacity(open.len() + tail.len());
-                combined.extend(open);
-                combined.extend(tail);
-                *self.partial_slot_mut(speaker) = join_words(&combined);
-                true
-            }
-            Event::Commit(words) => {
-                if words.is_empty() {
-                    return false;
-                }
-                self.push_words_as_turn(speaker, &words);
-                self.sort_turns_chronologically();
-                self.partial_slot_mut(speaker).clear();
-                true
-            }
-            Event::Replace(words) => {
-                self.turns.retain(|t| t.speaker != speaker);
-                let mut current_group: Vec<Word> = Vec::new();
-                for word in words {
-                    if word.text == "\n" || word.text == "\n\n" {
-                        if !current_group.is_empty() {
-                            self.push_words_as_turn(speaker, &current_group);
-                            current_group.clear();
-                        }
-                    } else {
-                        current_group.push(word);
-                    }
-                }
-                if !current_group.is_empty() {
-                    self.push_words_as_turn(speaker, &current_group);
-                }
-                self.sort_turns_chronologically();
-                self.partial_slot_mut(speaker).clear();
-                true
-            }
-            Event::Eou { .. } => false,
-        }
-    }
-
-    fn live_text_for(&self, speaker: Speaker) -> String {
-        let partial = match speaker {
-            Speaker::Others => self.others_partial.as_str(),
-            Speaker::You => self.you_partial.as_str(),
-        };
-        if !partial.is_empty() {
-            return partial.to_string();
-        }
-        self.turns
-            .iter()
-            .rev()
-            .find(|t| t.speaker == speaker && !t.text.is_empty())
-            .map(|t| t.text.clone())
-            .unwrap_or_default()
-    }
-
-    fn snapshot(&self) -> TranscriptUpdatePayload {
-        TranscriptUpdatePayload {
-            others_live: self.live_text_for(Speaker::Others),
-            you_live: self.live_text_for(Speaker::You),
-            others_partial: self.others_partial.clone(),
-            you_partial: self.you_partial.clone(),
-            turns: self.turns.clone(),
-        }
-    }
-}
-
 fn apply_and_emit_events(
     transcript: &Mutex<TranscriptState>,
-    speaker: Speaker,
+    origin: ChannelOrigin,
     events: Vec<Event>,
     on_transcript: &TranscriptCallback,
 ) {
@@ -344,7 +184,7 @@ fn apply_and_emit_events(
         let mut tr = transcript.lock().unwrap();
         let mut changed = false;
         for ev in events {
-            if tr.apply_event(speaker, ev) {
+            if tr.apply_event(origin, ev) {
                 changed = true;
             }
         }
@@ -367,33 +207,98 @@ enum WorkerMsg {
 struct ChannelWorker {
     capture_handle: Option<Box<dyn CaptureHandle>>,
     worker_tx: mpsc::SyncSender<WorkerMsg>,
-    worker_join: Option<thread::JoinHandle<Vec<f32>>>,
+    worker_join: thread::JoinHandle<Vec<f32>>,
+    offset_secs: f32,
 }
 
-impl ChannelWorker {
-    fn stop_capture(&mut self) {
-        drop(self.capture_handle.take());
+/// One speaker's side of a Session. Its Audio Source can be closed and reopened
+/// while the Session runs, so the recorded audio outlives any single worker.
+struct Channel {
+    speaker: Speaker,
+    source: Option<String>,
+    worker: Option<ChannelWorker>,
+    recorded_pcm_16k: Vec<f32>,
+}
+
+impl Channel {
+    fn new(speaker: Speaker) -> Self {
+        Self {
+            speaker,
+            source: None,
+            worker: None,
+            recorded_pcm_16k: Vec::new(),
+        }
     }
 
-    fn finish_worker(&mut self) -> Vec<f32> {
-        let _ = self.worker_tx.send(WorkerMsg::Stop);
-        if let Some(join) = self.worker_join.take() {
-            return join.join().unwrap_or_default();
-        }
-        Vec::new()
+    fn open_source(&self) -> Option<&str> {
+        self.worker.as_ref().and(self.source.as_deref())
     }
+
+    fn stop_capture(&mut self) {
+        if let Some(worker) = self.worker.as_mut() {
+            drop(worker.capture_handle.take());
+        }
+    }
+
+    /// Stops capture, lets the recognizer finalize, and keeps the recorded audio
+    /// at the position in the Session where it was captured.
+    fn close(&mut self) {
+        self.stop_capture();
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let _ = worker.worker_tx.send(WorkerMsg::Stop);
+        let pcm = worker.worker_join.join().unwrap_or_default();
+        if pcm.is_empty() {
+            return;
+        }
+        let offset = (worker.offset_secs * ARCHIVE_SAMPLE_RATE as f32) as usize;
+        if self.recorded_pcm_16k.len() < offset {
+            self.recorded_pcm_16k.resize(offset, 0.0);
+        }
+        self.recorded_pcm_16k.extend(pcm);
+    }
+}
+
+/// What every channel of a Session shares.
+struct SessionContext {
+    models: Arc<Models>,
+    context_words: Vec<String>,
+    record_audio: bool,
+    started: Instant,
+    on_transcript: TranscriptCallback,
+    on_status: StatusCallback,
+    level_tracker: Option<Arc<AudioLevelTracker>>,
 }
 
 struct ActiveSession {
-    remote: ChannelWorker,
-    local: Option<ChannelWorker>,
+    context: SessionContext,
+    remote: Channel,
+    local: Channel,
     started_at: DateTime<Local>,
     archive_dir: Option<PathBuf>,
-    save_audio_wav: bool,
-    remote_source: Option<String>,
-    local_source: Option<String>,
-    on_status: StatusCallback,
-    level_tracker: Option<Arc<AudioLevelTracker>>,
+}
+
+impl ActiveSession {
+    fn close(&mut self) {
+        // Stop capture on both channels first so no new chunks arrive
+        self.remote.stop_capture();
+        self.local.stop_capture();
+        self.remote.close();
+        self.local.close();
+        if let Some(tracker) = &self.context.level_tracker {
+            tracker.reset_and_emit();
+        }
+    }
+
+    fn status(&self, state: SessionState) -> SessionStatusPayload {
+        SessionStatusPayload {
+            state,
+            remote_source: self.remote.open_source().map(str::to_string),
+            local_source: self.local.open_source().map(str::to_string),
+            ..Default::default()
+        }
+    }
 }
 
 enum ActiveSlot {
@@ -443,13 +348,7 @@ impl SessionController {
             models_dir,
             shared_models: Mutex::new(None),
             models_load_count: AtomicUsize::new(0),
-            status: Arc::new(Mutex::new(SessionStatusPayload {
-                state: SessionState::Idle,
-                remote_source: None,
-                local_source: None,
-                error: None,
-                last_archive: None,
-            })),
+            status: Arc::new(Mutex::new(SessionStatusPayload::default())),
             applied_context_words: Mutex::new(Vec::new()),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
             active: Mutex::new(ActiveSlot::Idle),
@@ -487,21 +386,18 @@ impl SessionController {
         Ok(loaded)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_channel_worker(
+    fn open_channel(
         &self,
-        speaker: Speaker,
+        context: &SessionContext,
+        channel: &mut Channel,
         source_name: &str,
-        models: Arc<Models>,
-        context_words: Vec<String>,
-        record_audio: bool,
-        on_transcript: TranscriptCallback,
-        on_status: StatusCallback,
-        level_tracker: Option<Arc<AudioLevelTracker>>,
-    ) -> Result<ChannelWorker, String> {
+        offset_secs: f32,
+    ) -> Result<(), String> {
+        let speaker = channel.speaker;
         let (worker_tx, worker_rx) = mpsc::sync_channel::<WorkerMsg>(256);
         let audio_tx = worker_tx.clone();
         let status_ref = Arc::clone(&self.status);
+        let on_status = Arc::clone(&context.on_status);
         let err_source_name = source_name.to_string();
 
         let capture_handle = self.provider.open_capture(
@@ -511,14 +407,10 @@ impl SessionController {
                 let _ = audio_tx.try_send(WorkerMsg::Audio(chunk));
             }),
             Box::new(move |raw_err| {
-                let channel_label = match speaker {
-                    Speaker::Others => "Remote Source",
-                    Speaker::You => "Local Source",
-                };
                 let formatted = if raw_err.contains(&err_source_name) {
                     raw_err
                 } else {
-                    format!("{channel_label} {err_source_name}: {raw_err}")
+                    format!("{} {err_source_name}: {raw_err}", speaker.source_term())
                 };
                 let next_status = {
                     let mut st = status_ref.lock().unwrap();
@@ -532,15 +424,21 @@ impl SessionController {
             }),
         )?;
 
+        let origin = self
+            .transcript
+            .lock()
+            .unwrap()
+            .open_channel(speaker, offset_secs);
         let transcript_ref = Arc::clone(&self.transcript);
+        let models = Arc::clone(&context.models);
+        let context_words = context.context_words.clone();
+        let record_audio = context.record_audio;
+        let on_transcript = Arc::clone(&context.on_transcript);
+        let level_tracker = context.level_tracker.clone();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
-        let thread_name = match speaker {
-            Speaker::Others => "tinyasr-others-worker",
-            Speaker::You => "tinyasr-you-worker",
-        };
 
         let worker_join = thread::Builder::new()
-            .name(thread_name.into())
+            .name(format!("tinyasr-{}", speaker.label().to_lowercase()))
             .spawn(move || {
                 let opts = Options {
                     clock: None,
@@ -584,13 +482,13 @@ impl SessionController {
                                 recorded_pcm.extend_from_slice(&pcm_16k);
                             }
                             let events = session.push(&pcm_16k);
-                            apply_and_emit_events(&transcript_ref, speaker, events, &on_transcript);
+                            apply_and_emit_events(&transcript_ref, origin, events, &on_transcript);
                         }
                         WorkerMsg::Stop => {
                             let final_events = session.finish();
                             apply_and_emit_events(
                                 &transcript_ref,
-                                speaker,
+                                origin,
                                 final_events,
                                 &on_transcript,
                             );
@@ -602,41 +500,48 @@ impl SessionController {
             })
             .map_err(|e| format!("Failed to spawn ASR worker thread: {e}"))?;
 
-        match init_rx.recv() {
-            Ok(Ok(())) => Ok(ChannelWorker {
-                capture_handle: Some(capture_handle),
-                worker_tx,
-                worker_join: Some(worker_join),
-            }),
-            Ok(Err(err)) => {
-                drop(capture_handle);
-                let _ = worker_join.join();
-                Err(err)
-            }
-            Err(_) => {
-                drop(capture_handle);
-                let _ = worker_join.join();
-                Err("ASR worker thread exited unexpectedly".to_string())
-            }
+        let init = init_rx
+            .recv()
+            .unwrap_or_else(|_| Err("ASR worker thread exited unexpectedly".to_string()));
+        if let Err(err) = init {
+            drop(capture_handle);
+            let _ = worker_join.join();
+            return Err(err);
         }
+
+        channel.source = Some(source_name.to_string());
+        channel.worker = Some(ChannelWorker {
+            capture_handle: Some(capture_handle),
+            worker_tx,
+            worker_join,
+            offset_secs,
+        });
+        Ok(())
     }
 
-    fn set_error_status(
+    fn resolve_local_source(
         &self,
-        remote_source: Option<String>,
-        local_source: Option<String>,
-        err: &str,
+        requested: Option<&str>,
+        remote_source: &str,
+    ) -> Result<String, String> {
+        if let Some(name) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(name.to_string());
+        }
+        resolve_default_local_source(&self.provider.list_audio_sources()?, remote_source)
+            .ok_or_else(|| {
+                "No Local Source available. Connect an Audio Source or disable Local Source."
+                    .to_string()
+            })
+    }
+
+    fn publish_status(
+        &self,
+        status: SessionStatusPayload,
         on_status: &StatusCallback,
-    ) {
-        let err_status = SessionStatusPayload {
-            state: SessionState::Error,
-            remote_source,
-            local_source,
-            error: Some(err.to_string()),
-            last_archive: None,
-        };
-        *self.status.lock().unwrap() = err_status.clone();
-        on_status(err_status);
+    ) -> SessionStatusPayload {
+        *self.status.lock().unwrap() = status.clone();
+        on_status(status.clone());
+        status
     }
 
     pub fn start_session(
@@ -655,7 +560,7 @@ impl SessionController {
         on_status: StatusCallback,
         on_audio_level: Option<AudioLevelCallback>,
     ) -> Result<SessionStatusPayload, String> {
-        let stale_active = {
+        let failed_session = {
             let mut active_guard = self.active.lock().unwrap();
             match std::mem::replace(&mut *active_guard, ActiveSlot::Starting) {
                 ActiveSlot::Idle => None,
@@ -676,233 +581,247 @@ impl SessionController {
             active: &self.active,
             committed: false,
         };
-        if let Some(mut stale) = stale_active {
-            stale.remote.stop_capture();
-            if let Some(ref mut local) = stale.local {
-                local.stop_capture();
+
+        // A Session whose Remote Source failed still holds a Transcript. Save it
+        // first, and keep it in memory if saving fails.
+        let last_archive = match failed_session {
+            Some(failed) => {
+                let finished = self.finish_session(failed, None);
+                if let Some(err) = finished.error {
+                    return Err(err);
+                }
+                finished.last_archive
             }
-            stale.remote.finish_worker();
-            if let Some(ref mut local) = stale.local {
-                local.finish_worker();
-            }
-        }
+            None => None,
+        };
 
         let remote_source = request
             .remote_source
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_REMOTE_SOURCE.to_string());
-        let context_words = sanitize_context_words(&request.context_words);
-
-        let local_source = if request.local_source_enabled {
-            let explicit = request
-                .local_source
-                .and_then(|s| {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                });
-            match explicit {
-                Some(name) => Some(name),
-                None => {
-                    let sources = match self.provider.list_audio_sources() {
-                        Ok(s) => s,
-                        Err(err) => {
-                            self.set_error_status(Some(remote_source), None, &err, &on_status);
-                            return Err(err);
-                        }
-                    };
-                    match resolve_default_local_source(&sources, &remote_source) {
-                        Some(resolved) => Some(resolved),
-                        None => {
-                            let err = "No Local Source available. Connect an Audio Source or disable Local Source.".to_string();
-                            self.set_error_status(Some(remote_source), None, &err, &on_status);
-                            return Err(err);
-                        }
-                    }
-                }
-            }
-        } else {
-            None
-        };
-
-        let models = match self.ensure_models() {
-            Ok(m) => m,
-            Err(err) => {
-                self.set_error_status(
-                    Some(remote_source),
-                    local_source,
-                    &err,
-                    &on_status,
-                );
-                return Err(err);
-            }
-        };
-
-        let archive_dir = request
-            .archive_dir
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(expand_archive_dir);
-        let save_audio_wav = request.save_audio_wav;
-        let record_audio = archive_dir.is_some() && save_audio_wav;
-        let level_tracker = on_audio_level.map(|cb| Arc::new(AudioLevelTracker::new(cb)));
+            .unwrap_or(DEFAULT_REMOTE_SOURCE)
+            .to_string();
+        let mut local_source = None;
 
-        // Reset transcript for the new Session
-        {
-            let mut tr = self.transcript.lock().unwrap();
-            *tr = TranscriptState::default();
-        }
-
-        let mut remote_worker = match self.spawn_channel_worker(
-            Speaker::Others,
+        match self.open_session(
+            &request,
             &remote_source,
-            Arc::clone(&models),
-            context_words.clone(),
-            record_audio,
-            Arc::clone(&on_transcript),
-            Arc::clone(&on_status),
-            level_tracker.clone(),
+            &mut local_source,
+            on_transcript,
+            &on_status,
+            on_audio_level,
         ) {
-            Ok(w) => w,
+            Ok(session) => {
+                let status = SessionStatusPayload {
+                    last_archive,
+                    ..session.status(SessionState::Listening)
+                };
+                starting_guard.commit(session);
+                Ok(self.publish_status(status, &on_status))
+            }
             Err(err) => {
-                self.set_error_status(Some(remote_source), local_source, &err, &on_status);
-                return Err(err);
+                self.publish_status(
+                    SessionStatusPayload {
+                        state: SessionState::Error,
+                        remote_source: Some(remote_source),
+                        local_source,
+                        error: Some(err.clone()),
+                        last_archive,
+                    },
+                    &on_status,
+                );
+                Err(err)
             }
-        };
+        }
+    }
 
-        let local_worker = if let Some(ref local_name) = local_source {
-            match self.spawn_channel_worker(
-                Speaker::You,
-                local_name,
-                Arc::clone(&models),
-                context_words.clone(),
-                record_audio,
-                Arc::clone(&on_transcript),
-                Arc::clone(&on_status),
-                level_tracker.clone(),
-            ) {
-                Ok(w) => Some(w),
-                Err(err) => {
-                    // Clean up remote capture and worker so no handles leak
-                    remote_worker.stop_capture();
-                    let _ = remote_worker.finish_worker();
-                    self.set_error_status(Some(remote_source), local_source, &err, &on_status);
-                    return Err(err);
-                }
-            }
-        } else {
-            None
-        };
+    fn open_session(
+        &self,
+        request: &StartSessionRequest,
+        remote_source: &str,
+        local_source: &mut Option<String>,
+        on_transcript: TranscriptCallback,
+        on_status: &StatusCallback,
+        on_audio_level: Option<AudioLevelCallback>,
+    ) -> Result<ActiveSession, String> {
+        if request.local_source_enabled {
+            *local_source =
+                Some(self.resolve_local_source(request.local_source.as_deref(), remote_source)?);
+        }
+        let models = self.ensure_models()?;
+        let archive_dir = request
+            .archive_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(expand_archive_dir);
+        let context_words = sanitize_context_words(&request.context_words);
+        *self.applied_context_words.lock().unwrap() = context_words.clone();
 
-        let listening_status = SessionStatusPayload {
-            state: SessionState::Listening,
-            remote_source: Some(remote_source.clone()),
-            local_source: local_source.clone(),
-            error: None,
-            last_archive: None,
-        };
-        *self.applied_context_words.lock().unwrap() = context_words;
-        *self.status.lock().unwrap() = listening_status.clone();
-        starting_guard.commit(ActiveSession {
-            remote: remote_worker,
-            local: local_worker,
+        // Clear the previous Session's Transcript here and on screen
+        *self.transcript.lock().unwrap() = TranscriptState::default();
+        on_transcript(TranscriptUpdatePayload::default());
+
+        let mut session = ActiveSession {
+            context: SessionContext {
+                models,
+                context_words,
+                record_audio: archive_dir.is_some() && request.save_audio_wav,
+                started: Instant::now(),
+                on_transcript,
+                on_status: Arc::clone(on_status),
+                level_tracker: on_audio_level.map(|cb| Arc::new(AudioLevelTracker::new(cb))),
+            },
+            remote: Channel::new(Speaker::Others),
+            local: Channel::new(Speaker::You),
             started_at: Local::now(),
             archive_dir,
-            save_audio_wav,
-            remote_source: Some(remote_source),
-            local_source,
-            on_status: Arc::clone(&on_status),
-            level_tracker,
-        });
-        on_status(listening_status.clone());
-        Ok(listening_status)
+        };
+        self.open_channel(&session.context, &mut session.remote, remote_source, 0.0)?;
+        if let Some(name) = local_source.as_deref() {
+            if let Err(err) = self.open_channel(&session.context, &mut session.local, name, 0.0) {
+                session.close();
+                return Err(err);
+            }
+        }
+        Ok(session)
+    }
+
+    /// Applies an Audio Source change to the running Session. Does nothing when no
+    /// Session is listening; the next one reads the saved settings.
+    pub fn switch_sources(
+        &self,
+        remote_source: &str,
+        local_source_enabled: bool,
+        local_source: Option<&str>,
+    ) -> SessionStatusPayload {
+        let mut session = {
+            let mut active_guard = self.active.lock().unwrap();
+            if self.status.lock().unwrap().state != SessionState::Listening {
+                return self.status();
+            }
+            match std::mem::replace(&mut *active_guard, ActiveSlot::Starting) {
+                ActiveSlot::Running(session) => session,
+                other => {
+                    *active_guard = other;
+                    return self.status();
+                }
+            }
+        };
+
+        let remote_result = self.switch_channel(
+            &session.context,
+            &mut session.remote,
+            Some(remote_source.to_string()),
+        );
+        let local_result = match local_source_enabled
+            .then(|| self.resolve_local_source(local_source, remote_source))
+            .transpose()
+        {
+            Ok(wanted) => self.switch_channel(&session.context, &mut session.local, wanted),
+            Err(err) => self
+                .switch_channel(&session.context, &mut session.local, None)
+                .and(Err(err)),
+        };
+
+        let state = if remote_result.is_ok() {
+            SessionState::Listening
+        } else {
+            SessionState::Error
+        };
+        let status = SessionStatusPayload {
+            error: remote_result.and(local_result).err(),
+            ..session.status(state)
+        };
+        let on_status = Arc::clone(&session.context.on_status);
+        *self.active.lock().unwrap() = ActiveSlot::Running(session);
+        self.publish_status(status, &on_status)
+    }
+
+    fn switch_channel(
+        &self,
+        context: &SessionContext,
+        channel: &mut Channel,
+        wanted: Option<String>,
+    ) -> Result<(), String> {
+        if channel.open_source() == wanted.as_deref() {
+            return Ok(());
+        }
+        channel.close();
+        if let Some(tracker) = &context.level_tracker {
+            tracker.silence(channel.speaker);
+        }
+        match wanted {
+            Some(name) => {
+                let offset_secs = context.started.elapsed().as_secs_f32();
+                self.open_channel(context, channel, &name, offset_secs)
+            }
+            None => Ok(()),
+        }
     }
 
     pub fn stop_session(&self) -> Result<SessionStatusPayload, String> {
-        let mut active = {
+        let session = {
             let mut active_guard = self.active.lock().unwrap();
             match std::mem::replace(&mut *active_guard, ActiveSlot::Idle) {
-                ActiveSlot::Running(a) => a,
-                ActiveSlot::Starting => {
-                    *active_guard = ActiveSlot::Starting;
+                ActiveSlot::Running(session) => session,
+                other => {
+                    *active_guard = other;
                     return Ok(self.status());
                 }
-                ActiveSlot::Idle => return Ok(self.status()),
             }
         };
+        // Keep showing why a failed Session ended after it has been saved
+        let failure = Some(self.status()).filter(|s| s.state == SessionState::Error);
+        Ok(self.finish_session(session, failure.and_then(|s| s.error)))
+    }
 
-        // Stop audio capture on both channels first so no new chunks arrive
-        active.remote.stop_capture();
-        if let Some(ref mut local) = active.local {
-            local.stop_capture();
-        }
+    /// The only way a Session ends: finalize recognition, write the Session
+    /// Archive, and publish the outcome.
+    fn finish_session(
+        &self,
+        mut session: ActiveSession,
+        failure: Option<String>,
+    ) -> SessionStatusPayload {
+        let on_status = Arc::clone(&session.context.on_status);
+        self.publish_status(session.status(SessionState::Finalizing), &on_status);
+        session.close();
 
-        let finalizing_status = SessionStatusPayload {
-            state: SessionState::Finalizing,
-            remote_source: active.remote_source.clone(),
-            local_source: active.local_source.clone(),
-            error: None,
-            last_archive: None,
-        };
-        *self.status.lock().unwrap() = finalizing_status.clone();
-        (active.on_status)(finalizing_status);
-
-        let remote_pcm = active.remote.finish_worker();
-        let local_pcm = match active.local.as_mut() {
-            Some(local) => local.finish_worker(),
-            None => Vec::new(),
-        };
-        if let Some(ref tracker) = active.level_tracker {
-            tracker.reset_and_emit();
-        }
-
-        let ended_at = Local::now();
-        let final_turns = self.transcript.lock().unwrap().turns.clone();
-
-        let final_status = if let Some(ref root) = active.archive_dir {
-            match write_session_archive(ArchiveInput {
+        let turns = self.transcript.lock().unwrap().turns().to_vec();
+        let archived = match &session.archive_dir {
+            Some(root) => write_session_archive(ArchiveInput {
                 archive_root: root,
-                started_at: active.started_at,
-                ended_at,
+                started_at: session.started_at,
+                ended_at: Local::now(),
                 language: LANGUAGE_EN,
-                remote_source: active.remote_source.as_deref(),
-                local_source: active.local_source.as_deref(),
-                turns: &final_turns,
-                save_audio_wav: active.save_audio_wav,
-                remote_pcm_16k: &remote_pcm,
-                local_pcm_16k: &local_pcm,
-            }) {
-                Ok(archive_info) => SessionStatusPayload {
-                    state: SessionState::Idle,
-                    remote_source: None,
-                    local_source: None,
-                    error: None,
-                    last_archive: archive_info,
-                },
-                Err(err) => SessionStatusPayload {
-                    state: SessionState::Error,
-                    remote_source: None,
-                    local_source: None,
-                    error: Some(err),
-                    last_archive: None,
-                },
-            }
-        } else {
-            SessionStatusPayload {
-                state: SessionState::Idle,
-                remote_source: None,
-                local_source: None,
-                error: None,
-                last_archive: None,
-            }
+                remote_source: session.remote.source.as_deref(),
+                local_source: session.local.source.as_deref(),
+                turns: &turns,
+                save_audio_wav: session.context.record_audio,
+                remote_pcm_16k: &session.remote.recorded_pcm_16k,
+                local_pcm_16k: &session.local.recorded_pcm_16k,
+            }),
+            None => Ok(None),
         };
 
-        *self.status.lock().unwrap() = final_status.clone();
-        (active.on_status)(final_status.clone());
-        Ok(final_status)
+        let (last_archive, archive_error) = match archived {
+            Ok(archive) => (archive, None),
+            Err(err) => (None, Some(err)),
+        };
+        let errors: Vec<String> = failure.into_iter().chain(archive_error).collect();
+        let error = (!errors.is_empty()).then(|| errors.join(" "));
+        self.publish_status(
+            SessionStatusPayload {
+                state: if error.is_some() {
+                    SessionState::Error
+                } else {
+                    SessionState::Idle
+                },
+                error,
+                last_archive,
+                ..Default::default()
+            },
+            &on_status,
+        )
     }
 }

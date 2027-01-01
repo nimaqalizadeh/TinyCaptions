@@ -1,4 +1,4 @@
-import type { Speaker, TranscriptTurn } from "../bridge/types";
+import type { TranscriptTurn, TranscriptUpdatePayload } from "../bridge/types";
 
 export function formatTimestamp(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -15,63 +15,20 @@ export function sortTurns(turns: TranscriptTurn[]): TranscriptTurn[] {
   });
 }
 
-export function extractLiveTail(
-  turns: TranscriptTurn[],
-  speaker: Speaker,
-  liveText: string
-): string {
-  const trimmedLive = liveText.trim();
-  if (!trimmedLive) return "";
-
-  const committed = turns
-    .filter((t) => t.speaker === speaker)
-    .map((t) => t.text.trim())
-    .filter(Boolean)
-    .join(" ");
-
-  if (!committed) {
-    return trimmedLive;
-  }
-  if (trimmedLive === committed) {
-    return "";
-  }
-  if (trimmedLive.startsWith(committed)) {
-    return trimmedLive.slice(committed.length).trim();
-  }
-  return "";
-}
-
 export function formatTranscriptForCopy(
-  turns: TranscriptTurn[],
-  othersLive: string,
-  youLive: string,
-  othersPartial?: string,
-  youPartial?: string
+  transcript: TranscriptUpdatePayload
 ): string {
-  const sorted = sortTurns(turns);
+  const paragraphs = sortTurns(transcript.turns)
+    .filter((turn) => turn.text.trim())
+    .map(
+      (turn) =>
+        `**[${formatTimestamp(turn.start)}] ${turn.speaker}:** ${turn.text.trim()}`
+    );
 
-  const paragraphs: string[] = [];
-  for (const turn of sorted) {
-    const text = turn.text.trim();
-    if (!text) continue;
-    paragraphs.push(`**[${formatTimestamp(turn.start)}] ${turn.speaker}:** ${text}`);
-  }
-
-  const othersTail =
-    othersPartial !== undefined
-      ? othersPartial.trim()
-      : extractLiveTail(sorted, "Others", othersLive);
-  if (othersTail) {
-    paragraphs.push(`Others: ${othersTail}`);
-  }
-
-  const youTail =
-    youPartial !== undefined
-      ? youPartial.trim()
-      : extractLiveTail(sorted, "You", youLive);
-  if (youTail) {
-    paragraphs.push(`You: ${youTail}`);
-  }
+  const othersPartial = transcript.othersPartial.trim();
+  if (othersPartial) paragraphs.push(`Others: ${othersPartial}`);
+  const youPartial = transcript.youPartial.trim();
+  if (youPartial) paragraphs.push(`You: ${youPartial}`);
 
   return paragraphs.join("\n\n");
 }

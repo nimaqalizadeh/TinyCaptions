@@ -1,184 +1,16 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::*;
 use std::sync::{Arc, Mutex};
-use tinycaptions_lib::asr::{
-    SessionController, SessionState, Speaker, StartSessionRequest, TranscriptUpdatePayload,
-};
-use tinycaptions_lib::audio::{
-    AudioDeviceProvider, AudioSourceInfo, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE,
-};
-
-struct DualFakeCaptureHandle {
-    source_name: String,
-    stopped: Arc<Mutex<bool>>,
-    callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(RawAudioChunk) + Send>>>>,
-    error_callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(String) + Send>>>>,
-}
-
-impl Drop for DualFakeCaptureHandle {
-    fn drop(&mut self) {
-        *self.stopped.lock().unwrap() = true;
-        self.callbacks.lock().unwrap().remove(&self.source_name);
-        self.error_callbacks.lock().unwrap().remove(&self.source_name);
-    }
-}
-
-impl CaptureHandle for DualFakeCaptureHandle {}
-
-struct DualFakeAudioDeviceProvider {
-    sources: Vec<AudioSourceInfo>,
-    open_errors: Arc<Mutex<HashMap<String, String>>>,
-    opened_sources: Arc<Mutex<Vec<String>>>,
-    stopped_flags: Arc<Mutex<HashMap<String, Arc<Mutex<bool>>>>>,
-    callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(RawAudioChunk) + Send>>>>,
-    error_callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(String) + Send>>>>,
-}
-
-impl DualFakeAudioDeviceProvider {
-    fn new(sources: Vec<AudioSourceInfo>) -> Self {
-        Self {
-            sources,
-            open_errors: Arc::new(Mutex::new(HashMap::new())),
-            opened_sources: Arc::new(Mutex::new(Vec::new())),
-            stopped_flags: Arc::new(Mutex::new(HashMap::new())),
-            callbacks: Arc::new(Mutex::new(HashMap::new())),
-            error_callbacks: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    fn set_open_error(&self, source_name: &str, err: &str) {
-        self.open_errors
-            .lock()
-            .unwrap()
-            .insert(source_name.to_string(), err.to_string());
-    }
-
-    fn push_chunk(&self, source_name: &str, chunk: RawAudioChunk) {
-        let mut guard = self.callbacks.lock().unwrap();
-        if let Some(cb) = guard.get_mut(source_name) {
-            cb(chunk);
-        }
-    }
-
-    fn emit_error(&self, source_name: &str, err: &str) {
-        let mut guard = self.error_callbacks.lock().unwrap();
-        if let Some(cb) = guard.get_mut(source_name) {
-            cb(err.to_string());
-        }
-    }
-}
-
-impl AudioDeviceProvider for DualFakeAudioDeviceProvider {
-    fn list_audio_sources(&self) -> Result<Vec<AudioSourceInfo>, String> {
-        Ok(self.sources.clone())
-    }
-
-    fn open_capture(
-        &self,
-        source_name: &str,
-        on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
-        on_error: Box<dyn FnMut(String) + Send>,
-    ) -> Result<Box<dyn CaptureHandle>, String> {
-        if let Some(err) = self.open_errors.lock().unwrap().get(source_name) {
-            return Err(err.clone());
-        }
-        if !self.sources.iter().any(|s| s.name == source_name) {
-            return Err(format!("Audio Source not found: {source_name}"));
-        }
-        self.opened_sources
-            .lock()
-            .unwrap()
-            .push(source_name.to_string());
-        let stopped = Arc::new(Mutex::new(false));
-        self.stopped_flags
-            .lock()
-            .unwrap()
-            .insert(source_name.to_string(), Arc::clone(&stopped));
-        self.callbacks
-            .lock()
-            .unwrap()
-            .insert(source_name.to_string(), on_audio);
-        self.error_callbacks
-            .lock()
-            .unwrap()
-            .insert(source_name.to_string(), on_error);
-        Ok(Box::new(DualFakeCaptureHandle {
-            source_name: source_name.to_string(),
-            stopped,
-            callbacks: Arc::clone(&self.callbacks),
-            error_callbacks: Arc::clone(&self.error_callbacks),
-        }))
-    }
-}
-
-fn models_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("models")
-}
-
-fn load_fixture_mono_16k(wav_path: &Path) -> Vec<f32> {
-    let bytes = std::fs::read(wav_path).expect("fixture WAV should exist");
-    let mut pos = 12usize;
-    let mut data_slice: Option<&[u8]> = None;
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
-        pos += 8;
-        if id == b"data" {
-            data_slice = Some(&bytes[pos..pos.saturating_add(size).min(bytes.len())]);
-            break;
-        }
-        pos = pos.saturating_add(size);
-    }
-    let pcm_bytes = data_slice.expect("WAV file should contain a data chunk");
-    pcm_bytes
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-        .collect()
-}
-
-fn upsample_16k_mono_to_48k_stereo(mono_16k: &[f32]) -> Vec<f32> {
-    let mut stereo_48k = Vec::with_capacity(mono_16k.len() * 3 * 2);
-    for i in 0..mono_16k.len() {
-        let s0 = mono_16k[i];
-        let s1 = if i + 1 < mono_16k.len() {
-            mono_16k[i + 1]
-        } else {
-            s0
-        };
-        for step in 0..3 {
-            let t = step as f32 / 3.0;
-            let sample = s0 + (s1 - s0) * t;
-            stereo_48k.push(sample);
-            stereo_48k.push(sample);
-        }
-    }
-    stereo_48k
-}
+use tinycaptions_lib::asr::{SessionState, StartSessionRequest};
+use tinycaptions_lib::audio::DEFAULT_REMOTE_SOURCE;
+use tinycaptions_lib::transcript::{Speaker, TranscriptUpdatePayload};
 
 #[test]
 fn dual_channel_session_runs_independent_others_and_you_without_interference_and_merges_turns_chronologically()
 {
-    let provider = Arc::new(DualFakeAudioDeviceProvider::new(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "RODE NT-USB".into(),
-            is_default: true,
-        },
-    ]));
-    let controller = SessionController::new(
-        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
-        models_dir(),
-    );
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("RODE NT-USB", true)]);
+    let controller = controller(&provider);
 
     let updates: Arc<Mutex<Vec<TranscriptUpdatePayload>>> = Arc::new(Mutex::new(Vec::new()));
     let updates_cb = Arc::clone(&updates);
@@ -211,11 +43,7 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
         "dual sessions must share a single loaded tinyasr::Models instance"
     );
 
-    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("hello_en.wav");
-    let mono_16k = load_fixture_mono_16k(&fixture_path);
+    let mono_16k = hello_16k_mono();
 
     // You starts at t=0.0s (16 kHz mono) + 0.6s trailing silence
     let mut you_pcm = mono_16k.clone();
@@ -225,7 +53,7 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
     let mut others_mono = vec![0.0; 16_000];
     others_mono.extend_from_slice(&mono_16k);
     others_mono.extend(vec![0.0; 16_000 * 6 / 10]);
-    let others_stereo_48k = upsample_16k_mono_to_48k_stereo(&others_mono);
+    let others_stereo_48k = to_48k_stereo(&others_mono);
 
     let you_chunks: Vec<&[f32]> = you_pcm.chunks(640).collect(); // 40ms @ 16k mono
     let others_chunks: Vec<&[f32]> = others_stereo_48k.chunks(3840).collect(); // 40ms @ 48k stereo
@@ -233,24 +61,10 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
 
     for step in 0..total_steps {
         if let Some(chunk) = you_chunks.get(step) {
-            provider.push_chunk(
-                "RODE NT-USB",
-                RawAudioChunk {
-                    samples: chunk.to_vec(),
-                    sample_rate: 16_000,
-                    channels: 1,
-                },
-            );
+            provider.push_chunk("RODE NT-USB", chunk, 16_000, 1);
         }
         if let Some(chunk) = others_chunks.get(step) {
-            provider.push_chunk(
-                DEFAULT_REMOTE_SOURCE,
-                RawAudioChunk {
-                    samples: chunk.to_vec(),
-                    sample_rate: 48_000,
-                    channels: 2,
-                },
-            );
+            provider.push_chunk(DEFAULT_REMOTE_SOURCE, chunk, 48_000, 2);
         }
     }
 
@@ -259,9 +73,8 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
     assert_eq!(stopped.local_source, None);
 
     // Verify both capture handles were stopped cleanly
-    let flags = provider.stopped_flags.lock().unwrap();
-    assert!(*flags[DEFAULT_REMOTE_SOURCE].lock().unwrap());
-    assert!(*flags["RODE NT-USB"].lock().unwrap());
+    assert!(!provider.is_capturing(DEFAULT_REMOTE_SOURCE));
+    assert!(!provider.is_capturing("RODE NT-USB"));
 
     // Verify non-interfering live slots: once a speaker has live text, updates from the other speaker never clear it
     let recorded = updates.lock().unwrap();
@@ -326,25 +139,13 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
 
 #[test]
 fn permission_denied_local_source_cleans_up_remote_and_surfaces_error() {
-    let provider = Arc::new(DualFakeAudioDeviceProvider::new(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "RODE NT-USB".into(),
-            is_default: true,
-        },
-    ]));
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("RODE NT-USB", true)]);
     provider.set_open_error(
         "RODE NT-USB",
         "Permission denied for Audio Source RODE NT-USB. Grant Microphone access in System Settings.",
     );
 
-    let controller = SessionController::new(
-        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
-        models_dir(),
-    );
+    let controller = controller(&provider);
 
     let err = controller
         .start_session(
@@ -371,30 +172,13 @@ fn permission_denied_local_source_cleans_up_remote_and_surfaces_error() {
         .contains("RODE NT-USB"));
 
     // Remote capture handle must have been cleaned up (not leaked)
-    let flags = provider.stopped_flags.lock().unwrap();
-    assert!(*flags[DEFAULT_REMOTE_SOURCE].lock().unwrap());
+    assert!(!provider.is_capturing(DEFAULT_REMOTE_SOURCE));
 }
 
 #[test]
 fn mid_session_disconnect_surfaces_clear_error_and_allows_recovery() {
-    let provider = Arc::new(DualFakeAudioDeviceProvider::new(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "Backup Loopback".into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "RODE NT-USB".into(),
-            is_default: true,
-        },
-    ]));
-    let controller = SessionController::new(
-        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
-        models_dir(),
-    );
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("Backup Loopback", false), ("RODE NT-USB", true)]);
+    let controller = controller(&provider);
 
     let statuses = Arc::new(Mutex::new(Vec::new()));
     let statuses_cb = Arc::clone(&statuses);
@@ -465,4 +249,71 @@ fn mid_session_disconnect_surfaces_clear_error_and_allows_recovery() {
 
     let stopped = controller.stop_session().expect("stop should succeed");
     assert_eq!(stopped.state, SessionState::Idle);
+}
+
+#[test]
+fn turning_off_local_source_mid_session_releases_it_and_keeps_what_was_said() {
+    let provider =
+        FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("RODE NT-USB", true)]);
+    let controller = controller(&provider);
+    controller
+        .start_session(
+            StartSessionRequest {
+                local_source_enabled: true,
+                ..Default::default()
+            },
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )
+        .expect("session should start");
+
+    let mut speech = hello_16k_mono();
+    speech.extend(vec![0.0; 16_000]);
+    provider.push_audio("RODE NT-USB", &speech, 16_000, 1);
+
+    let status = controller.switch_sources(DEFAULT_REMOTE_SOURCE, false, None);
+
+    assert_eq!(status.state, SessionState::Listening);
+    assert_eq!(status.local_source, None);
+    assert!(!provider.is_capturing("RODE NT-USB"));
+    assert!(provider.is_capturing(DEFAULT_REMOTE_SOURCE));
+    assert_eq!(provider.opened(), [DEFAULT_REMOTE_SOURCE, "RODE NT-USB"]);
+    let you_turns = |turns: &[_]| {
+        turns
+            .iter()
+            .filter(|t: &&tinycaptions_lib::transcript::TranscriptTurn| t.speaker == Speaker::You)
+            .count()
+    };
+    let before = you_turns(&controller.transcript_snapshot().turns);
+    assert!(before > 0, "earlier You speech should stay in the Transcript");
+
+    // Turning it back on adds to the same Transcript, after what was already said
+    let status = controller.switch_sources(DEFAULT_REMOTE_SOURCE, true, None);
+    assert_eq!(status.local_source.as_deref(), Some("RODE NT-USB"));
+    provider.push_audio("RODE NT-USB", &speech, 16_000, 1);
+    controller.stop_session().expect("session should stop");
+    assert!(you_turns(&controller.transcript_snapshot().turns) > before);
+}
+
+#[test]
+fn switching_remote_source_mid_session_keeps_listening_on_the_new_one() {
+    let provider =
+        FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("Backup Loopback", false)]);
+    let controller = controller(&provider);
+    controller
+        .start_session(
+            StartSessionRequest::default(),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )
+        .expect("session should start");
+
+    let status = controller.switch_sources("Backup Loopback", false, None);
+    assert_eq!(status.state, SessionState::Listening);
+    assert_eq!(status.remote_source.as_deref(), Some("Backup Loopback"));
+    assert!(!provider.is_capturing(DEFAULT_REMOTE_SOURCE));
+
+    let status = controller.switch_sources("Unplugged", false, None);
+    assert_eq!(status.state, SessionState::Error);
+    assert!(status.error.unwrap().contains("Unplugged"));
 }

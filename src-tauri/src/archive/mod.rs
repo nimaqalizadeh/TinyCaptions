@@ -1,4 +1,4 @@
-use crate::asr::{sort_turns_chronologically, Speaker, TranscriptTurn};
+use crate::transcript::{sort_turns_chronologically, TranscriptTurn};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -47,13 +47,6 @@ fn format_timestamp_mmss(seconds: f32) -> String {
     format!("{mins:02}:{secs:02}")
 }
 
-fn speaker_label(speaker: Speaker) -> &'static str {
-    match speaker {
-        Speaker::Others => "Others",
-        Speaker::You => "You",
-    }
-}
-
 pub fn format_markdown_transcript(input: &ArchiveInput<'_>) -> String {
     let mut out = String::new();
     out.push_str("# TinyCaptions Session Transcript\n\n");
@@ -76,7 +69,7 @@ pub fn format_markdown_transcript(input: &ArchiveInput<'_>) -> String {
             out.push('\n');
         }
         let ts = format_timestamp_mmss(turn.start);
-        let label = speaker_label(turn.speaker);
+        let label = turn.speaker.label();
         out.push_str(&format!("**[{ts}] {label}:** {}\n", turn.text.trim()));
     }
 

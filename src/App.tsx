@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BackendBridge } from "./bridge/BackendBridge";
 import {
   DEFAULT_SETTINGS,
+  EMPTY_TRANSCRIPT,
   FONT_SIZE_STEP,
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
@@ -10,7 +11,7 @@ import {
   type AudioSourceInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
-  type TranscriptTurn,
+  type TranscriptUpdatePayload,
   type UnlistenFn,
   type ViewMode,
 } from "./bridge/types";
@@ -27,10 +28,8 @@ import {
 } from "./components/Icons";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptSidebar } from "./components/TranscriptSidebar";
-import {
-  extractLiveTail,
-  formatTranscriptForCopy,
-} from "./utils/formatTranscript";
+import { errorMessage } from "./utils/errorMessage";
+import { formatTranscriptForCopy } from "./utils/formatTranscript";
 
 export interface AppProps {
   bridge: BackendBridge;
@@ -38,8 +37,6 @@ export interface AppProps {
 
 export function App({ bridge }: AppProps) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [previousViewMode, setPreviousViewMode] =
-    useState<ViewMode>("compactBar");
   const [audioSources, setAudioSources] = useState<AudioSourceInfo[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshingSources, setRefreshingSources] = useState(false);
@@ -49,11 +46,8 @@ export function App({ bridge }: AppProps) {
     localSource: null,
     error: null,
   });
-  const [othersLive, setOthersLive] = useState("");
-  const [youLive, setYouLive] = useState("");
-  const [othersPartial, setOthersPartial] = useState("");
-  const [youPartial, setYouPartial] = useState("");
-  const [turns, setTurns] = useState<TranscriptTurn[]>([]);
+  const [transcript, setTranscript] =
+    useState<TranscriptUpdatePayload>(EMPTY_TRANSCRIPT);
   const [audioLevel, setAudioLevel] = useState<AudioLevelPayload>({
     others: 0,
     you: 0,
@@ -94,9 +88,6 @@ export function App({ bridge }: AppProps) {
     void bridge.getSettings().then((loaded) => {
       if (active) {
         setSettings(loaded);
-        if (loaded.viewMode !== "miniPill") {
-          setPreviousViewMode(loaded.viewMode);
-        }
       }
     });
 
@@ -109,18 +100,10 @@ export function App({ bridge }: AppProps) {
     subscribe(
       bridge.onSettingsChanged((nextSettings) => {
         if (active) {
-          setSettings((prev) => {
-            if (
-              nextSettings.viewMode === "miniPill" &&
-              prev.viewMode !== "miniPill"
-            ) {
-              setPreviousViewMode(prev.viewMode);
-              setSettingsOpen(false);
-            } else if (nextSettings.viewMode !== "miniPill") {
-              setPreviousViewMode(nextSettings.viewMode);
-            }
-            return nextSettings;
-          });
+          setSettings(nextSettings);
+          if (nextSettings.viewMode === "miniPill") {
+            setSettingsOpen(false);
+          }
         }
       })
     );
@@ -128,17 +111,7 @@ export function App({ bridge }: AppProps) {
     subscribe(
       bridge.onTranscriptUpdate((update) => {
         if (active) {
-          setOthersLive(update.othersLive);
-          setYouLive(update.youLive);
-          setOthersPartial(
-            update.othersPartial ??
-              extractLiveTail(update.turns, "Others", update.othersLive)
-          );
-          setYouPartial(
-            update.youPartial ??
-              extractLiveTail(update.turns, "You", update.youLive)
-          );
-          setTurns(update.turns);
+          setTranscript(update);
         }
       })
     );
@@ -221,8 +194,7 @@ export function App({ bridge }: AppProps) {
       })
       .catch((err) => {
         if (requestId === settingsRequestIdRef.current) {
-          const message = err instanceof Error ? err.message : String(err);
-          setStatus((prev) => ({ ...prev, error: message }));
+          setStatus((prev) => ({ ...prev, error: errorMessage(err) }));
         }
       });
   }
@@ -233,11 +205,6 @@ export function App({ bridge }: AppProps) {
   }
 
   async function handleSwitchViewMode(nextMode: ViewMode) {
-    if (nextMode === "miniPill" && settings.viewMode !== "miniPill") {
-      setPreviousViewMode(settings.viewMode);
-    } else if (nextMode !== "miniPill") {
-      setPreviousViewMode(nextMode);
-    }
     if (nextMode === "miniPill") {
       setSettingsOpen(false);
     }
@@ -247,9 +214,7 @@ export function App({ bridge }: AppProps) {
   }
 
   async function handleExpandFromMiniPill() {
-    const target =
-      previousViewMode === "miniPill" ? "compactBar" : previousViewMode;
-    await handleSwitchViewMode(target);
+    setSettings(await bridge.toggleMiniPill());
   }
 
   async function handleToggleClickThrough() {
@@ -276,26 +241,15 @@ export function App({ bridge }: AppProps) {
         const next = await bridge.stopSession();
         setStatus(next);
       } else {
-        setOthersLive("");
-        setYouLive("");
-        setOthersPartial("");
-        setYouPartial("");
-        setTurns([]);
-        const next = await bridge.startSession({
-          remoteSource: settings.remoteSource,
-          localSourceEnabled: settings.localSourceEnabled,
-          localSource: settings.localSource,
-          contextWords: settings.contextWords,
-        });
+        const next = await bridge.startSession();
         setStatus(next);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       setStatus({
         state: "error",
         remoteSource: status.remoteSource,
         localSource: status.localSource,
-        error: message,
+        error: errorMessage(err),
       });
     } finally {
       setBusy(false);
@@ -308,15 +262,10 @@ export function App({ bridge }: AppProps) {
     void bridge.startDragging();
   }
 
+  const { othersLive, youLive, othersPartial, youPartial, turns } = transcript;
   const hasYouChannel = settings.localSourceEnabled || youLive.length > 0;
   const showYouSlot = hasYouChannel && settings.showYouInCompactBar;
-  const formattedTranscript = formatTranscriptForCopy(
-    turns,
-    othersLive,
-    youLive,
-    othersPartial,
-    youPartial
-  );
+  const formattedTranscript = formatTranscriptForCopy(transcript);
   const hasTranscript = formattedTranscript.length > 0;
 
   useEffect(() => {
@@ -344,8 +293,7 @@ export function App({ bridge }: AppProps) {
         copiedTimerRef.current = null;
       }, 2000);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setStatus((prev) => ({ ...prev, error: message }));
+      setStatus((prev) => ({ ...prev, error: errorMessage(err) }));
     }
   }
 
@@ -360,8 +308,7 @@ export function App({ bridge }: AppProps) {
         targetPath ?? status.lastArchive?.directory ?? settings.archiveDir
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setStatus((prev) => ({ ...prev, error: message }));
+      setStatus((prev) => ({ ...prev, error: errorMessage(err) }));
     }
   }
 
@@ -393,19 +340,22 @@ export function App({ bridge }: AppProps) {
           ? "Error"
           : "Idle";
 
+  const overlayProps = {
+    "aria-label": "Caption Overlay",
+    "data-view-mode": settings.viewMode,
+    "data-locked": String(clickThrough),
+    "data-overlay-visible": String(overlayVisible),
+    "data-transparent": String(settings.backgroundOpacity < 0.05),
+    style: {
+      backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
+    },
+  };
+
   if (settings.viewMode === "miniPill") {
     return (
       <section
-        aria-label="Caption Overlay"
         className="caption-overlay mini-pill"
-        data-view-mode={settings.viewMode}
-        data-sidebar-dock={settings.sidebarDock}
-        data-locked={String(clickThrough)}
-        data-overlay-visible={String(overlayVisible)}
-        data-transparent={String(settings.backgroundOpacity < 0.05)}
-        style={{
-          backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
-        }}
+        {...overlayProps}
         onMouseDown={handleHeaderMouseDown}
       >
         <span className="status-badge" data-state={status.state}>
@@ -425,7 +375,6 @@ export function App({ bridge }: AppProps) {
 
   return (
     <section
-      aria-label="Caption Overlay"
       className={`caption-overlay ${
         settings.viewMode === "transcriptSidebar"
           ? "transcript-sidebar"
@@ -433,14 +382,7 @@ export function App({ bridge }: AppProps) {
       }${settingsOpen ? " controls-pinned" : ""}${
         clickThrough ? " is-locked" : ""
       }`}
-      data-view-mode={settings.viewMode}
-      data-sidebar-dock={settings.sidebarDock}
-      data-locked={String(clickThrough)}
-      data-overlay-visible={String(overlayVisible)}
-      data-transparent={String(settings.backgroundOpacity < 0.05)}
-      style={{
-        backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
-      }}
+      {...overlayProps}
     >
       <div className="overlay-header" onMouseDown={handleHeaderMouseDown}>
         <div className="status-group">
@@ -479,7 +421,8 @@ export function App({ bridge }: AppProps) {
             <span className="status-error" role="status">
               {status.error}
             </span>
-          ) : savedArchiveLabel && status.lastArchive ? (
+          ) : null}
+          {savedArchiveLabel && status.lastArchive ? (
             <span
               className="status-archive"
               role="status"
@@ -540,7 +483,7 @@ export function App({ bridge }: AppProps) {
           <div className="toolbar-group" role="group" aria-label="Text Size Controls">
             <button
               type="button"
-              className="overlay-button snap-button"
+              className="overlay-button font-size-button"
               aria-label="Decrease font size"
               title={`Decrease font size (${settings.fontSize}px)`}
               disabled={settings.fontSize <= MIN_FONT_SIZE}
@@ -550,7 +493,7 @@ export function App({ bridge }: AppProps) {
             </button>
             <button
               type="button"
-              className="overlay-button snap-button"
+              className="overlay-button font-size-button"
               aria-label="Increase font size"
               title={`Increase font size (${settings.fontSize}px)`}
               disabled={settings.fontSize >= MAX_FONT_SIZE}

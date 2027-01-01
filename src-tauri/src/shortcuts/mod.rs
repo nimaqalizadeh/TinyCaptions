@@ -14,6 +14,22 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
+    pub const ALL: [ShortcutAction; 4] = [
+        ShortcutAction::ToggleSession,
+        ShortcutAction::ToggleOverlay,
+        ShortcutAction::ToggleMiniPill,
+        ShortcutAction::UnlockClickThrough,
+    ];
+
+    fn binding_mut(self, settings: &mut ShortcutSettings) -> &mut String {
+        match self {
+            ShortcutAction::ToggleSession => &mut settings.toggle_session,
+            ShortcutAction::ToggleOverlay => &mut settings.toggle_overlay,
+            ShortcutAction::ToggleMiniPill => &mut settings.toggle_mini_pill,
+            ShortcutAction::UnlockClickThrough => &mut settings.unlock_click_through,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ShortcutAction::ToggleSession => "Start/Stop Session",
@@ -126,24 +142,14 @@ impl ShortcutManager {
         registrar: &dyn ShortcutRegistrar,
         next: &ShortcutSettings,
     ) -> Result<ShortcutSettings, String> {
-        let entries = [
-            (ShortcutAction::ToggleSession, next.toggle_session.as_str()),
-            (ShortcutAction::ToggleOverlay, next.toggle_overlay.as_str()),
-            (
-                ShortcutAction::ToggleMiniPill,
-                next.toggle_mini_pill.as_str(),
-            ),
-            (
-                ShortcutAction::UnlockClickThrough,
-                next.unlock_click_through.as_str(),
-            ),
-        ];
-
-        let mut validated = Vec::with_capacity(entries.len());
+        let mut normalized = next.clone();
+        let mut validated = Vec::with_capacity(ShortcutAction::ALL.len());
         let mut seen: HashMap<Shortcut, ShortcutAction> = HashMap::new();
 
-        for (action, raw) in entries {
-            let (canonical, parsed) = validate_single_shortcut(action, raw)?;
+        for action in ShortcutAction::ALL {
+            let binding = action.binding_mut(&mut normalized);
+            let (canonical, parsed) = validate_single_shortcut(action, binding)?;
+            binding.clone_from(&canonical);
             if let Some(other) = seen.insert(parsed, action) {
                 return Err(format!(
                     "Shortcut conflict: \"{}\" is assigned to both {} and {}.",
@@ -191,14 +197,8 @@ impl ShortcutManager {
             registered_now.push(binding.canonical.clone());
         }
 
-        let normalized_settings = ShortcutSettings {
-            toggle_session: validated[0].canonical.clone(),
-            toggle_overlay: validated[1].canonical.clone(),
-            toggle_mini_pill: validated[2].canonical.clone(),
-            unlock_click_through: validated[3].canonical.clone(),
-        };
         *guard = validated;
-        Ok(normalized_settings)
+        Ok(normalized)
     }
 
     pub fn action_for_shortcut(&self, shortcut: &Shortcut) -> Option<ShortcutAction> {

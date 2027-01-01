@@ -1,76 +1,16 @@
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tinycaptions_lib::asr::{SessionController, SessionState, StartSessionRequest};
+mod common;
+
+use common::*;
+use std::sync::Arc;
+use tinycaptions_lib::asr::{SessionState, StartSessionRequest};
 use tinycaptions_lib::audio::{
-    resolve_default_local_source, AudioDeviceProvider, AudioSourceInfo, CaptureHandle,
-    RawAudioChunk, DEFAULT_REMOTE_SOURCE,
+    resolve_default_local_source, DEFAULT_REMOTE_SOURCE,
 };
-use tinycaptions_lib::settings::{AppSettings, SettingsStore};
-
-struct DummyCaptureHandle;
-impl CaptureHandle for DummyCaptureHandle {}
-
-struct DynamicFakeAudioDeviceProvider {
-    sources: Arc<Mutex<Vec<AudioSourceInfo>>>,
-    opened_sources: Arc<Mutex<Vec<String>>>,
-}
-
-impl DynamicFakeAudioDeviceProvider {
-    fn new(initial: Vec<AudioSourceInfo>) -> Self {
-        Self {
-            sources: Arc::new(Mutex::new(initial)),
-            opened_sources: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    fn set_sources(&self, next: Vec<AudioSourceInfo>) {
-        *self.sources.lock().unwrap() = next;
-    }
-}
-
-impl AudioDeviceProvider for DynamicFakeAudioDeviceProvider {
-    fn list_audio_sources(&self) -> Result<Vec<AudioSourceInfo>, String> {
-        Ok(self.sources.lock().unwrap().clone())
-    }
-
-    fn open_capture(
-        &self,
-        source_name: &str,
-        _on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
-        _on_error: Box<dyn FnMut(String) + Send>,
-    ) -> Result<Box<dyn CaptureHandle>, String> {
-        let sources = self.sources.lock().unwrap();
-        if !sources.iter().any(|s| s.name == source_name) {
-            return Err(format!("Audio Source not found: {source_name}"));
-        }
-        self.opened_sources
-            .lock()
-            .unwrap()
-            .push(source_name.to_string());
-        Ok(Box::new(DummyCaptureHandle))
-    }
-}
-
-fn models_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("models")
-}
-
-fn temp_settings_path(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir()
-        .join(format!("tinycaptions-test-{name}-{nanos}"))
-        .join("settings.json")
-}
+use tinycaptions_lib::settings::{AppSettings, SettingsStore, ViewMode, WindowBounds};
 
 #[test]
 fn settings_store_defaults_and_round_trips_across_restarts() {
-    let path = temp_settings_path("roundtrip");
+    let path = temp_path("roundtrip").join("settings.json");
 
     // First launch: no file on disk -> sensible defaults
     let store = SettingsStore::load_or_default(path.clone());
@@ -135,16 +75,8 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
 
 #[test]
 fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session() {
-    let provider = Arc::new(DynamicFakeAudioDeviceProvider::new(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-    ]));
-    let controller = SessionController::new(
-        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
-        models_dir(),
-    );
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = controller(&provider);
 
     let initial_sources = controller
         .provider()
@@ -153,16 +85,7 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
     assert_eq!(initial_sources.len(), 1);
 
     // Hot-plug a new wired hands-free headset
-    provider.set_sources(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "Wired Hands-Free Headset".into(),
-            is_default: true,
-        },
-    ]);
+    provider.set_sources(&[(DEFAULT_REMOTE_SOURCE, false), ("Wired Hands-Free Headset", true)]);
 
     let refreshed_sources = controller
         .provider()
@@ -198,10 +121,7 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
         started.remote_source.as_deref(),
         Some("Wired Hands-Free Headset")
     );
-    assert_eq!(
-        *provider.opened_sources.lock().unwrap(),
-        vec!["Wired Hands-Free Headset".to_string()]
-    );
+    assert_eq!(provider.opened(), ["Wired Hands-Free Headset"]);
     assert_eq!(
         controller.applied_context_words(),
         vec!["TinyCaptions", "BlackHole", "Kubernetes"]
@@ -213,36 +133,14 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
 
 #[test]
 fn resolves_default_non_loopback_local_source() {
-    let sources_with_usb_default = vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "Built-in Microphone".into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "RODE NT-USB".into(),
-            is_default: true,
-        },
-    ];
+    let sources_with_usb_default = source_list(&[(DEFAULT_REMOTE_SOURCE, false), ("Built-in Microphone", false), ("RODE NT-USB", true)]);
     assert_eq!(
         resolve_default_local_source(&sources_with_usb_default, DEFAULT_REMOTE_SOURCE).as_deref(),
         Some("RODE NT-USB")
     );
 
     // If OS default is BlackHole loopback, fall back to first non-loopback input
-    let sources_with_loopback_default = vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: true,
-        },
-        AudioSourceInfo {
-            name: "Wired Hands-Free Headset".into(),
-            is_default: false,
-        },
-    ];
+    let sources_with_loopback_default = source_list(&[(DEFAULT_REMOTE_SOURCE, true), ("Wired Hands-Free Headset", false)]);
     assert_eq!(
         resolve_default_local_source(&sources_with_loopback_default, DEFAULT_REMOTE_SOURCE)
             .as_deref(),
@@ -250,10 +148,7 @@ fn resolves_default_non_loopback_local_source() {
     );
 
     // Only loopback present -> None
-    let only_loopback = vec![AudioSourceInfo {
-        name: DEFAULT_REMOTE_SOURCE.into(),
-        is_default: true,
-    }];
+    let only_loopback = source_list(&[(DEFAULT_REMOTE_SOURCE, true)]);
     assert_eq!(
         resolve_default_local_source(&only_loopback, DEFAULT_REMOTE_SOURCE),
         None
@@ -262,7 +157,7 @@ fn resolves_default_non_loopback_local_source() {
 
 #[test]
 fn settings_store_writes_atomically_via_temp_file_rename_without_leaving_stray_files() {
-    let path = temp_settings_path("atomic");
+    let path = temp_path("atomic").join("settings.json");
     let store = SettingsStore::load_or_default(path.clone());
 
     store
@@ -308,5 +203,33 @@ fn settings_store_writes_atomically_via_temp_file_rename_without_leaving_stray_f
     let reloaded = SettingsStore::load_or_default(path.clone()).get();
     assert_eq!(reloaded.font_size, 22);
 
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn saving_preferences_from_a_stale_copy_keeps_the_position_the_overlay_was_dragged_to() {
+    let path = temp_path("stale").join("settings.json");
+    let store = SettingsStore::load_or_default(path.clone());
+    let stale_copy = store.get();
+    let dragged = WindowBounds {
+        x: 40,
+        y: 60,
+        width: 900,
+        height: 300,
+    };
+    store
+        .modify(|s| s.view_mode_bounds.set(ViewMode::CompactBar, dragged))
+        .unwrap();
+
+    store
+        .update_preferences(AppSettings {
+            font_size: 20,
+            ..stale_copy
+        })
+        .unwrap();
+
+    let reloaded = SettingsStore::load_or_default(path.clone()).get();
+    assert_eq!(reloaded.font_size, 20);
+    assert_eq!(reloaded.view_mode_bounds.compact_bar, Some(dragged));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

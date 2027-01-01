@@ -153,7 +153,7 @@ body,
   border-color: rgba(147, 197, 253, 0.78);
 }
 
-.snap-button {
+.font-size-button {
   padding: 3px 6px;
   font-size: 10px;
 }
@@ -237,13 +237,6 @@ body,
 .sidebar-empty {
   margin: 0;
   color: #cbd5e1;
-}
-
-.settings-checkbox-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
 }
 
 .overlay-button:hover:not(:disabled),

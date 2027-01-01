@@ -1,0 +1,29 @@
+{
+  "turns": [
+    {
+      "id": 2,
+      "speaker": "You",
+      "text": "  Yes, loud and clear. ",
+      "start": 64.5,
+      "end": 65.5,
+      "words": []
+    },
+    {
+      "id": 1,
+      "speaker": "Others",
+      "text": "Can you hear me?",
+      "start": 1.0,
+      "end": 2.0,
+      "words": []
+    },
+    {
+      "id": 3,
+      "speaker": "Others",
+      "text": "Great.",
+      "start": 3605.0,
+      "end": 3606.0,
+      "words": []
+    }
+  ],
+  "markdown": "**[00:01] Others:** Can you hear me?\n\n**[01:04] You:** Yes, loud and clear.\n\n**[60:05] Others:** Great."
+}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
+import { EMPTY_TRANSCRIPT } from "../bridge/types";
 
 describe("Caption Overlay Compact Bar", () => {
   it("launches idle without starting capture and exposes a Start Session control", () => {
@@ -39,6 +40,7 @@ describe("Caption Overlay Compact Bar", () => {
     // Live Others caption update combining committed and partial text uniformly
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Hello everyone, welcome to the meeting.",
         youLive: "",
         turns: [],
