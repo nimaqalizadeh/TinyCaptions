@@ -16,7 +16,7 @@
         "label": "main",
         "title": "TinyCaptions",
         "width": 720,
-        "height": 120,
+        "height": 168,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

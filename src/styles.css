@@ -19,11 +19,13 @@ body,
   height: 100%;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 10px 16px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #f8fafc;
+  overflow: hidden;
 }
 
 .overlay-header {
@@ -33,6 +35,8 @@ body,
   justify-content: space-between;
   gap: 6px 10px;
   flex-shrink: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   cursor: grab;
 }
 
@@ -365,17 +369,23 @@ body,
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  gap: 4px;
+  justify-content: flex-start;
+  gap: 6px;
   min-height: 0;
-  margin-top: 6px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.caption-slots::-webkit-scrollbar {
+  display: none;
 }
 
 .caption-slot {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  min-height: 28px;
+  flex-shrink: 0;
+  min-height: 24px;
   overflow: hidden;
 }
 

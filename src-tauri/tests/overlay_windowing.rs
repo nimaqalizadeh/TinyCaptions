@@ -100,13 +100,13 @@ fn computes_all_six_snap_presets_sidebar_dock_and_clamped_restored_bounds() {
         height: 1700,
         scale_factor: 2.0,
     };
-    let bar_w = DEFAULT_COMPACT_BAR_WIDTH * 2; // 1440 physical px
-    let bar_h = DEFAULT_COMPACT_BAR_HEIGHT * 2; // 240 physical px
+    let bar_w = DEFAULT_COMPACT_BAR_WIDTH * 2;
+    let bar_h = DEFAULT_COMPACT_BAR_HEIGHT * 2;
     let margin = 48; // 24 logical px * 2.0
 
     let bottom = compute_snap_bounds(SnapPreset::Bottom, work, (bar_w, bar_h));
     assert_eq!(bottom.x, (2880 - 1440) / 2);
-    assert_eq!(bottom.y, 50 + 1700 - 240 - margin);
+    assert_eq!(bottom.y, 50 + 1700 - bar_h as i32 - margin);
     assert_eq!((bottom.width, bottom.height), (bar_w, bar_h));
 
     let top = compute_snap_bounds(SnapPreset::Top, work, (bar_w, bar_h));
@@ -123,11 +123,11 @@ fn computes_all_six_snap_presets_sidebar_dock_and_clamped_restored_bounds() {
 
     let bottom_left = compute_snap_bounds(SnapPreset::BottomLeft, work, (bar_w, bar_h));
     assert_eq!(bottom_left.x, margin);
-    assert_eq!(bottom_left.y, 50 + 1700 - 240 - margin);
+    assert_eq!(bottom_left.y, 50 + 1700 - bar_h as i32 - margin);
 
     let bottom_right = compute_snap_bounds(SnapPreset::BottomRight, work, (bar_w, bar_h));
     assert_eq!(bottom_right.x, 2880 - 1440 - margin);
-    assert_eq!(bottom_right.y, 50 + 1700 - 240 - margin);
+    assert_eq!(bottom_right.y, 50 + 1700 - bar_h as i32 - margin);
 
     // Transcript Sidebar docked left and right
     let sidebar_margin: i32 = 24; // 12 logical px * 2.0

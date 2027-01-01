@@ -2,7 +2,7 @@ use crate::settings::{AppSettings, SidebarDock, SnapPreset, ViewMode, WindowBoun
 use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub const DEFAULT_COMPACT_BAR_WIDTH: u32 = 720;
-pub const DEFAULT_COMPACT_BAR_HEIGHT: u32 = 120;
+pub const DEFAULT_COMPACT_BAR_HEIGHT: u32 = 168;
 pub const DEFAULT_SIDEBAR_WIDTH: u32 = 360;
 pub const MIN_SIDEBAR_WIDTH: u32 = 280;
 pub const MAX_SIDEBAR_WIDTH: u32 = 600;
