@@ -107,18 +107,9 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
     expect(items[2]).toHaveTextContent("Others");
     expect(items[2]).toHaveTextContent("Great, let's get started.");
 
-    // Dock left and right
-    await user.click(screen.getByRole("button", { name: /dock left/i }));
-    expect(bridge.setSidebarDockCalls).toEqual(["left"]);
     expect(
-      screen.getByRole("region", { name: /caption overlay/i })
-    ).toHaveAttribute("data-sidebar-dock", "left");
-
-    await user.click(screen.getByRole("button", { name: /dock right/i }));
-    expect(bridge.setSidebarDockCalls).toEqual(["left", "right"]);
-    expect(
-      screen.getByRole("region", { name: /caption overlay/i })
-    ).toHaveAttribute("data-sidebar-dock", "right");
+      screen.queryByRole("group", { name: /sidebar dock/i })
+    ).not.toBeInTheDocument();
   });
 
   it("omits Snap Preset buttons from Compact Bar and uses record/stop icon button for Session control", async () => {

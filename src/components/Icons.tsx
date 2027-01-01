@@ -16,24 +16,6 @@ export function SidebarIcon() {
   );
 }
 
-export function DockLeftIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="2.2" y="3.2" width="4" height="9.6" rx="0.8" fill="currentColor" />
-    </svg>
-  );
-}
-
-export function DockRightIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="9.8" y="3.2" width="4" height="9.6" rx="0.8" fill="currentColor" />
-    </svg>
-  );
-}
-
 export function MiniPillIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">

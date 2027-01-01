@@ -10,7 +10,6 @@ import {
   type AudioSourceInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
-  type SidebarDock,
   type TranscriptTurn,
   type UnlistenFn,
   type ViewMode,
@@ -19,8 +18,6 @@ import {
   CheckIcon,
   CompactBarIcon,
   CopyIcon,
-  DockLeftIcon,
-  DockRightIcon,
   HideEyeIcon,
   LockIcon,
   MiniPillIcon,
@@ -252,12 +249,6 @@ export function App({ bridge }: AppProps) {
     const target =
       previousViewMode === "miniPill" ? "compactBar" : previousViewMode;
     await handleSwitchViewMode(target);
-  }
-
-  async function handleSetSidebarDock(dock: SidebarDock) {
-    setSettings((prev) => ({ ...prev, sidebarDock: dock }));
-    const saved = await bridge.setSidebarDock(dock);
-    setSettings(saved);
   }
 
   async function handleToggleClickThrough() {
@@ -520,35 +511,6 @@ export function App({ bridge }: AppProps) {
               <MiniPillIcon />
             </button>
           </div>
-
-          {settings.viewMode === "transcriptSidebar" ? (
-            <div className="toolbar-group" role="group" aria-label="Sidebar Dock">
-              <button
-                type="button"
-                className={`overlay-button icon-button${
-                  settings.sidebarDock === "left" ? " is-active" : ""
-                }`}
-                aria-label="Dock Left"
-                title="Dock Left"
-                aria-pressed={settings.sidebarDock === "left"}
-                onClick={() => void handleSetSidebarDock("left")}
-              >
-                <DockLeftIcon />
-              </button>
-              <button
-                type="button"
-                className={`overlay-button icon-button${
-                  settings.sidebarDock === "right" ? " is-active" : ""
-                }`}
-                aria-label="Dock Right"
-                title="Dock Right"
-                aria-pressed={settings.sidebarDock === "right"}
-                onClick={() => void handleSetSidebarDock("right")}
-              >
-                <DockRightIcon />
-              </button>
-            </div>
-          ) : null}
 
           {settings.viewMode === "compactBar" && hasYouChannel ? (
             <button
