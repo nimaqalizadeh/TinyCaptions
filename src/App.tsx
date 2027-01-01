@@ -390,7 +390,6 @@ export function App({ bridge }: AppProps) {
         data-sidebar-dock={settings.sidebarDock}
         data-locked={String(clickThrough)}
         data-overlay-visible={String(overlayVisible)}
-        data-transparent={String(settings.backgroundOpacity < 0.05)}
         style={{
           backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
         }}
@@ -425,7 +424,6 @@ export function App({ bridge }: AppProps) {
       data-sidebar-dock={settings.sidebarDock}
       data-locked={String(clickThrough)}
       data-overlay-visible={String(overlayVisible)}
-      data-transparent={String(settings.backgroundOpacity < 0.05)}
       style={{
         backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
       }}

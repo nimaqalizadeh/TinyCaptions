@@ -11,7 +11,7 @@ pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 48;
 
 pub const DEFAULT_BACKGROUND_OPACITY: f32 = 0.86;
-pub const MIN_BACKGROUND_OPACITY: f32 = 0.0;
+pub const MIN_BACKGROUND_OPACITY: f32 = 0.2;
 pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
 
 pub const MAX_CONTEXT_WORDS: usize = 64;
