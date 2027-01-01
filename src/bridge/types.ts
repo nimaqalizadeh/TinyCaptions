@@ -9,7 +9,24 @@ export interface AudioSourceInfo {
 
 export interface StartSessionOptions {
   remoteSource?: string;
+  contextWords?: string[];
 }
+
+export interface AppSettings {
+  remoteSource: string;
+  contextWords: string[];
+  fontSize: number;
+  backgroundOpacity: number;
+}
+
+export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  remoteSource: DEFAULT_REMOTE_SOURCE,
+  contextWords: [],
+  fontSize: 18,
+  backgroundOpacity: 0.86,
+};
 
 export interface SessionStatusPayload {
   state: SessionState;

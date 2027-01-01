@@ -1,0 +1,183 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tinycaptions_lib::asr::{SessionController, SessionState, StartSessionRequest};
+use tinycaptions_lib::audio::{
+    AudioDeviceProvider, AudioSourceInfo, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE,
+};
+use tinycaptions_lib::settings::{AppSettings, SettingsStore};
+
+struct DummyCaptureHandle;
+impl CaptureHandle for DummyCaptureHandle {}
+
+struct DynamicFakeAudioDeviceProvider {
+    sources: Arc<Mutex<Vec<AudioSourceInfo>>>,
+    opened_sources: Arc<Mutex<Vec<String>>>,
+}
+
+impl DynamicFakeAudioDeviceProvider {
+    fn new(initial: Vec<AudioSourceInfo>) -> Self {
+        Self {
+            sources: Arc::new(Mutex::new(initial)),
+            opened_sources: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn set_sources(&self, next: Vec<AudioSourceInfo>) {
+        *self.sources.lock().unwrap() = next;
+    }
+}
+
+impl AudioDeviceProvider for DynamicFakeAudioDeviceProvider {
+    fn list_audio_sources(&self) -> Result<Vec<AudioSourceInfo>, String> {
+        Ok(self.sources.lock().unwrap().clone())
+    }
+
+    fn open_capture(
+        &self,
+        source_name: &str,
+        _on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+    ) -> Result<Box<dyn CaptureHandle>, String> {
+        let sources = self.sources.lock().unwrap();
+        if !sources.iter().any(|s| s.name == source_name) {
+            return Err(format!("Audio Source not found: {source_name}"));
+        }
+        self.opened_sources
+            .lock()
+            .unwrap()
+            .push(source_name.to_string());
+        Ok(Box::new(DummyCaptureHandle))
+    }
+}
+
+fn models_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("models")
+}
+
+fn temp_settings_path(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir()
+        .join(format!("tinycaptions-test-{name}-{nanos}"))
+        .join("settings.json")
+}
+
+#[test]
+fn settings_store_defaults_and_round_trips_across_restarts() {
+    let path = temp_settings_path("roundtrip");
+
+    // First launch: no file on disk -> sensible defaults
+    let store = SettingsStore::load_or_default(path.clone());
+    let initial = store.get();
+    assert_eq!(initial.remote_source, DEFAULT_REMOTE_SOURCE);
+    assert!(initial.context_words.is_empty());
+    assert_eq!(initial.font_size, 18);
+    assert!((initial.background_opacity - 0.86).abs() < 0.001);
+
+    // Update settings including out-of-range values & whitespace in context words
+    let saved = store
+        .update(AppSettings {
+            remote_source: "RODE NT-USB".into(),
+            context_words: vec![
+                " TinyCaptions ".into(),
+                "".into(),
+                "BlackHole".into(),
+                "TinyCaptions".into(),
+            ],
+            font_size: 24,
+            background_opacity: 0.72,
+        })
+        .expect("updating settings should persist to disk");
+
+    assert_eq!(saved.remote_source, "RODE NT-USB");
+    assert_eq!(saved.context_words, vec!["TinyCaptions", "BlackHole"]);
+    assert_eq!(saved.font_size, 24);
+    assert!((saved.background_opacity - 0.72).abs() < 0.001);
+    assert!(path.exists(), "settings file should be created on disk");
+
+    // Simulate application restart by loading a fresh store from the same path
+    let restored_store = SettingsStore::load_or_default(path.clone());
+    let restored = restored_store.get();
+    assert_eq!(restored, saved);
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session() {
+    let provider = Arc::new(DynamicFakeAudioDeviceProvider::new(vec![
+        AudioSourceInfo {
+            name: DEFAULT_REMOTE_SOURCE.into(),
+            is_default: false,
+        },
+    ]));
+    let controller = SessionController::new(
+        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
+        models_dir(),
+    );
+
+    let initial_sources = controller
+        .provider()
+        .list_audio_sources()
+        .expect("listing initial sources should succeed");
+    assert_eq!(initial_sources.len(), 1);
+
+    // Hot-plug a new wired hands-free headset
+    provider.set_sources(vec![
+        AudioSourceInfo {
+            name: DEFAULT_REMOTE_SOURCE.into(),
+            is_default: false,
+        },
+        AudioSourceInfo {
+            name: "Wired Hands-Free Headset".into(),
+            is_default: true,
+        },
+    ]);
+
+    let refreshed_sources = controller
+        .provider()
+        .list_audio_sources()
+        .expect("listing refreshed sources should succeed");
+    assert_eq!(refreshed_sources.len(), 2);
+    assert!(refreshed_sources
+        .iter()
+        .any(|s| s.name == "Wired Hands-Free Headset"));
+
+    // Start a Session with the switched Remote Source and Context Words
+    let started = controller
+        .start_session(
+            StartSessionRequest {
+                remote_source: Some("Wired Hands-Free Headset".into()),
+                context_words: vec![
+                    " TinyCaptions ".into(),
+                    "BlackHole".into(),
+                    "".into(),
+                    "Kubernetes".into(),
+                ],
+            },
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )
+        .expect("session should start with switched source and context words");
+
+    assert_eq!(started.state, SessionState::Listening);
+    assert_eq!(
+        started.remote_source.as_deref(),
+        Some("Wired Hands-Free Headset")
+    );
+    assert_eq!(
+        *provider.opened_sources.lock().unwrap(),
+        vec!["Wired Hands-Free Headset".to_string()]
+    );
+    assert_eq!(
+        controller.applied_context_words(),
+        vec!["TinyCaptions", "BlackHole", "Kubernetes"]
+    );
+
+    let stopped = controller.stop_session().expect("session should stop");
+    assert_eq!(stopped.state, SessionState::Idle);
+}

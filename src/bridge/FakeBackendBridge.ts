@@ -1,10 +1,12 @@
 import type { BackendBridge } from "./BackendBridge";
-import type {
-  AudioSourceInfo,
-  SessionStatusPayload,
-  StartSessionOptions,
-  TranscriptUpdatePayload,
-  UnlistenFn,
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type AudioSourceInfo,
+  type SessionStatusPayload,
+  type StartSessionOptions,
+  type TranscriptUpdatePayload,
+  type UnlistenFn,
 } from "./types";
 
 export class FakeBackendBridge implements BackendBridge {
@@ -12,6 +14,12 @@ export class FakeBackendBridge implements BackendBridge {
     { name: "BlackHole 2ch", isDefault: false },
     { name: "Built-in Microphone", isDefault: true },
   ];
+  public settings: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    contextWords: [...DEFAULT_SETTINGS.contextWords],
+  };
+  public listAudioSourcesCalls = 0;
+  public updateSettingsCalls: AppSettings[] = [];
   public startCalls: Array<StartSessionOptions | undefined> = [];
   public stopCalls = 0;
   public dragCalls = 0;
@@ -28,7 +36,31 @@ export class FakeBackendBridge implements BackendBridge {
   private statusHandlers = new Set<(payload: SessionStatusPayload) => void>();
 
   async listAudioSources(): Promise<AudioSourceInfo[]> {
+    this.listAudioSourcesCalls += 1;
     return [...this.audioSources];
+  }
+
+  async getSettings(): Promise<AppSettings> {
+    return {
+      ...this.settings,
+      contextWords: [...this.settings.contextWords],
+    };
+  }
+
+  async updateSettings(settings: AppSettings): Promise<AppSettings> {
+    const saved: AppSettings = {
+      ...settings,
+      contextWords: [...settings.contextWords],
+    };
+    this.settings = saved;
+    this.updateSettingsCalls.push({
+      ...saved,
+      contextWords: [...saved.contextWords],
+    });
+    return {
+      ...saved,
+      contextWords: [...saved.contextWords],
+    };
   }
 
   async getSessionStatus(): Promise<SessionStatusPayload> {
@@ -44,7 +76,7 @@ export class FakeBackendBridge implements BackendBridge {
     }
     this.status = {
       state: "listening",
-      remoteSource: options?.remoteSource ?? "BlackHole 2ch",
+      remoteSource: options?.remoteSource ?? this.settings.remoteSource,
       error: null,
     };
     this.emitSessionStatus(this.status);

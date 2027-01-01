@@ -1,5 +1,6 @@
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::{AudioDeviceProvider, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE};
+use crate::settings::sanitize_context_words;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -28,6 +29,7 @@ pub enum SessionState {
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionRequest {
     pub remote_source: Option<String>,
+    pub context_words: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +210,7 @@ pub struct SessionController {
     models_dir: PathBuf,
     shared_models: Mutex<Option<Arc<Models>>>,
     status: Mutex<SessionStatusPayload>,
+    applied_context_words: Mutex<Vec<String>>,
     transcript: Arc<Mutex<TranscriptState>>,
     active: Mutex<Option<ActiveSession>>,
 }
@@ -223,6 +226,7 @@ impl SessionController {
                 remote_source: None,
                 error: None,
             }),
+            applied_context_words: Mutex::new(Vec::new()),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
             active: Mutex::new(None),
         }
@@ -234,6 +238,10 @@ impl SessionController {
 
     pub fn status(&self) -> SessionStatusPayload {
         self.status.lock().unwrap().clone()
+    }
+
+    pub fn applied_context_words(&self) -> Vec<String> {
+        self.applied_context_words.lock().unwrap().clone()
     }
 
     pub fn transcript_snapshot(&self) -> TranscriptUpdatePayload {
@@ -267,6 +275,7 @@ impl SessionController {
             .remote_source
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_REMOTE_SOURCE.to_string());
+        let context_words = sanitize_context_words(&request.context_words);
 
         let models = match self.ensure_models() {
             Ok(m) => m,
@@ -314,6 +323,7 @@ impl SessionController {
         let transcript_ref = Arc::clone(&self.transcript);
         let on_transcript_worker = Arc::clone(&on_transcript);
         let models_worker = Arc::clone(&models);
+        let worker_context_words = context_words.clone();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
 
         let worker_join = thread::Builder::new()
@@ -334,6 +344,11 @@ impl SessionController {
                         return;
                     }
                 };
+                if !worker_context_words.is_empty() {
+                    let phrase_refs: Vec<&str> =
+                        worker_context_words.iter().map(|s| s.as_str()).collect();
+                    session.set_context_phrases(&phrase_refs, 0.0);
+                }
                 let _ = init_tx.send(Ok(()));
 
                 let mut resampler: Option<StreamingResampler> = None;
@@ -424,6 +439,7 @@ impl SessionController {
             remote_source: Some(remote_source),
             error: None,
         };
+        *self.applied_context_words.lock().unwrap() = context_words;
         *self.status.lock().unwrap() = listening_status.clone();
         *self.active.lock().unwrap() = Some(ActiveSession {
             capture_handle: Some(capture_handle),

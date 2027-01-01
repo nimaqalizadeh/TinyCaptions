@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AppSettings,
   AudioSourceInfo,
   SessionStatusPayload,
   StartSessionOptions,
@@ -14,6 +15,8 @@ export const EVENT_SESSION_STATUS = "session-status";
 
 export interface BackendBridge {
   listAudioSources(): Promise<AudioSourceInfo[]>;
+  getSettings(): Promise<AppSettings>;
+  updateSettings(settings: AppSettings): Promise<AppSettings>;
   getSessionStatus(): Promise<SessionStatusPayload>;
   startSession(options?: StartSessionOptions): Promise<SessionStatusPayload>;
   stopSession(): Promise<SessionStatusPayload>;
@@ -31,6 +34,14 @@ export class TauriBackendBridge implements BackendBridge {
     return invoke<AudioSourceInfo[]>("list_audio_sources");
   }
 
+  async getSettings(): Promise<AppSettings> {
+    return invoke<AppSettings>("get_settings");
+  }
+
+  async updateSettings(settings: AppSettings): Promise<AppSettings> {
+    return invoke<AppSettings>("update_settings", { settings });
+  }
+
   async getSessionStatus(): Promise<SessionStatusPayload> {
     return invoke<SessionStatusPayload>("get_session_status");
   }
@@ -40,6 +51,7 @@ export class TauriBackendBridge implements BackendBridge {
   ): Promise<SessionStatusPayload> {
     return invoke<SessionStatusPayload>("start_session", {
       remoteSource: options?.remoteSource ?? null,
+      contextWords: options?.contextWords ?? null,
     });
   }
 

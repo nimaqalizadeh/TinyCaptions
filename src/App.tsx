@@ -1,14 +1,23 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { BackendBridge } from "./bridge/BackendBridge";
-import type { SessionStatusPayload, UnlistenFn } from "./bridge/types";
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type AudioSourceInfo,
+  type SessionStatusPayload,
+  type UnlistenFn,
+} from "./bridge/types";
+import { SettingsDrawer } from "./components/SettingsDrawer";
 
 export interface AppProps {
   bridge: BackendBridge;
 }
 
-const DEFAULT_OPACITY = 0.86;
-
 export function App({ bridge }: AppProps) {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [audioSources, setAudioSources] = useState<AudioSourceInfo[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [refreshingSources, setRefreshingSources] = useState(false);
   const [status, setStatus] = useState<SessionStatusPayload>({
     state: "idle",
     remoteSource: null,
@@ -20,6 +29,12 @@ export function App({ bridge }: AppProps) {
   useEffect(() => {
     let active = true;
     const unlisteners: UnlistenFn[] = [];
+
+    void bridge.getSettings().then((loaded) => {
+      if (active) {
+        setSettings(loaded);
+      }
+    });
 
     void bridge.onTranscriptUpdate((update) => {
       if (active) {
@@ -55,6 +70,31 @@ export function App({ bridge }: AppProps) {
 
   const isListening = status.state === "listening";
 
+  const refreshAudioSources = useCallback(async () => {
+    setRefreshingSources(true);
+    try {
+      const sources = await bridge.listAudioSources();
+      setAudioSources(sources);
+    } finally {
+      setRefreshingSources(false);
+    }
+  }, [bridge]);
+
+  async function handleToggleSettings() {
+    const nextOpen = !settingsOpen;
+    setSettingsOpen(nextOpen);
+    if (nextOpen) {
+      await refreshAudioSources();
+    }
+  }
+
+  function handleUpdateSettings(next: AppSettings) {
+    setSettings(next);
+    void bridge.updateSettings(next).then((saved) => {
+      setSettings(saved);
+    });
+  }
+
   async function handleToggleSession() {
     if (busy) return;
     setBusy(true);
@@ -64,7 +104,10 @@ export function App({ bridge }: AppProps) {
         setStatus(next);
       } else {
         setOthersLive("");
-        const next = await bridge.startSession();
+        const next = await bridge.startSession({
+          remoteSource: settings.remoteSource,
+          contextWords: settings.contextWords,
+        });
         setStatus(next);
       }
     } catch (err) {
@@ -90,7 +133,9 @@ export function App({ bridge }: AppProps) {
     <section
       aria-label="Caption Overlay"
       className="caption-overlay compact-bar"
-      style={{ backgroundColor: `rgba(15, 18, 24, ${DEFAULT_OPACITY})` }}
+      style={{
+        backgroundColor: `rgba(15, 18, 24, ${settings.backgroundOpacity})`,
+      }}
     >
       <div className="overlay-header" onMouseDown={handleHeaderMouseDown}>
         <div className="status-group">
@@ -109,15 +154,36 @@ export function App({ bridge }: AppProps) {
             </span>
           ) : null}
         </div>
-        <button
-          type="button"
-          className="session-button"
-          onClick={() => void handleToggleSession()}
-          disabled={busy}
-        >
-          {isListening ? "Stop Session" : "Start Session"}
-        </button>
+        <div className="header-actions">
+          <button
+            type="button"
+            className="overlay-button"
+            aria-expanded={settingsOpen}
+            onClick={() => void handleToggleSettings()}
+          >
+            Settings
+          </button>
+          <button
+            type="button"
+            className="session-button"
+            onClick={() => void handleToggleSession()}
+            disabled={busy}
+          >
+            {isListening ? "Stop Session" : "Start Session"}
+          </button>
+        </div>
       </div>
+
+      {settingsOpen ? (
+        <SettingsDrawer
+          settings={settings}
+          audioSources={audioSources}
+          refreshingSources={refreshingSources}
+          onRefreshSources={() => void refreshAudioSources()}
+          onUpdateSettings={handleUpdateSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
 
       <div className="caption-slots">
         <div
@@ -126,7 +192,10 @@ export function App({ bridge }: AppProps) {
           aria-live="polite"
         >
           <span className="speaker-label">Others</span>
-          <p className="caption-text">
+          <p
+            className="caption-text"
+            style={{ fontSize: `${settings.fontSize}px` }}
+          >
             {othersLive || (isListening ? "Waiting for speech…" : "Ready")}
           </p>
         </div>
