@@ -272,7 +272,7 @@ export function SettingsDrawer({
             aria-label="Background Opacity"
             type="range"
             className="settings-range"
-            min={0.2}
+            min={0}
             max={1}
             step={0.02}
             value={settings.backgroundOpacity}
