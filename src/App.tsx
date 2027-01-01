@@ -15,6 +15,18 @@ import {
   type UnlistenFn,
   type ViewMode,
 } from "./bridge/types";
+import {
+  CheckIcon,
+  CompactBarIcon,
+  CopyIcon,
+  DockLeftIcon,
+  DockRightIcon,
+  HideEyeIcon,
+  LockIcon,
+  MiniPillIcon,
+  SettingsGearIcon,
+  SidebarIcon,
+} from "./components/Icons";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptSidebar } from "./components/TranscriptSidebar";
 import {
@@ -476,30 +488,36 @@ export function App({ bridge }: AppProps) {
           <div className="toolbar-group" role="group" aria-label="View Mode">
             <button
               type="button"
-              className={`overlay-button${
+              className={`overlay-button icon-button${
                 settings.viewMode === "compactBar" ? " is-active" : ""
               }`}
+              aria-label="Compact Bar"
+              title="Compact Bar"
               aria-pressed={settings.viewMode === "compactBar"}
               onClick={() => void handleSwitchViewMode("compactBar")}
             >
-              Compact Bar
+              <CompactBarIcon />
             </button>
             <button
               type="button"
-              className={`overlay-button${
+              className={`overlay-button icon-button${
                 settings.viewMode === "transcriptSidebar" ? " is-active" : ""
               }`}
+              aria-label="Transcript Sidebar"
+              title="Transcript Sidebar"
               aria-pressed={settings.viewMode === "transcriptSidebar"}
               onClick={() => void handleSwitchViewMode("transcriptSidebar")}
             >
-              Transcript Sidebar
+              <SidebarIcon />
             </button>
             <button
               type="button"
-              className="overlay-button"
+              className="overlay-button icon-button"
+              aria-label="Mini Pill"
+              title="Mini Pill"
               onClick={() => void handleSwitchViewMode("miniPill")}
             >
-              Mini Pill
+              <MiniPillIcon />
             </button>
           </div>
 
@@ -507,23 +525,27 @@ export function App({ bridge }: AppProps) {
             <div className="toolbar-group" role="group" aria-label="Sidebar Dock">
               <button
                 type="button"
-                className={`overlay-button${
+                className={`overlay-button icon-button${
                   settings.sidebarDock === "left" ? " is-active" : ""
                 }`}
+                aria-label="Dock Left"
+                title="Dock Left"
                 aria-pressed={settings.sidebarDock === "left"}
                 onClick={() => void handleSetSidebarDock("left")}
               >
-                Dock Left
+                <DockLeftIcon />
               </button>
               <button
                 type="button"
-                className={`overlay-button${
+                className={`overlay-button icon-button${
                   settings.sidebarDock === "right" ? " is-active" : ""
                 }`}
+                aria-label="Dock Right"
+                title="Dock Right"
                 aria-pressed={settings.sidebarDock === "right"}
                 onClick={() => void handleSetSidebarDock("right")}
               >
-                Dock Right
+                <DockRightIcon />
               </button>
             </div>
           ) : null}
@@ -564,34 +586,42 @@ export function App({ bridge }: AppProps) {
 
           <button
             type="button"
-            className={`overlay-button${copied ? " is-active" : ""}`}
+            className={`overlay-button icon-button${copied ? " is-active" : ""}`}
+            aria-label={copied ? "Copied!" : "Copy Transcript"}
+            title={copied ? "Copied!" : "Copy Transcript"}
             onClick={() => void handleCopyTranscript()}
             disabled={!hasTranscript}
           >
-            {copied ? "Copied!" : "Copy Transcript"}
+            {copied ? <CheckIcon /> : <CopyIcon />}
           </button>
           <button
             type="button"
-            className={`overlay-button${clickThrough ? " is-active" : ""}`}
+            className={`overlay-button icon-button${clickThrough ? " is-active" : ""}`}
+            aria-label={clickThrough ? "Unlock" : "Lock"}
+            title={clickThrough ? "Unlock Click-Through" : "Lock (Click-Through)"}
             aria-pressed={clickThrough}
             onClick={() => void handleToggleClickThrough()}
           >
-            {clickThrough ? "Unlock" : "Lock"}
+            <LockIcon locked={clickThrough} />
           </button>
           <button
             type="button"
-            className="overlay-button"
+            className={`overlay-button icon-button${settingsOpen ? " is-active" : ""}`}
+            aria-label="Settings"
+            title="Settings"
             aria-expanded={settingsOpen}
             onClick={() => void handleToggleSettings()}
           >
-            Settings
+            <SettingsGearIcon />
           </button>
           <button
             type="button"
-            className="overlay-button"
+            className="overlay-button icon-button"
+            aria-label="Hide"
+            title="Hide Overlay"
             onClick={() => void bridge.setOverlayVisible(false)}
           >
-            Hide
+            <HideEyeIcon />
           </button>
           <button
             type="button"

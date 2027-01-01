@@ -133,6 +133,7 @@ body,
   cursor: pointer;
 }
 
+.icon-button,
 .session-button {
   display: inline-flex;
   align-items: center;
