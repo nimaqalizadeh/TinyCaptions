@@ -184,6 +184,8 @@ fn start_session_impl(
     app: &AppHandle,
     state: &AppState,
     remote_source: Option<String>,
+    local_source_enabled: Option<bool>,
+    local_source: Option<String>,
     context_words: Option<Vec<String>>,
 ) -> Result<SessionStatusPayload, String> {
     let persisted = state.settings.get();
@@ -192,6 +194,8 @@ fn start_session_impl(
     let result = state.controller.start_session(
         StartSessionRequest {
             remote_source: remote_source.or(Some(persisted.remote_source)),
+            local_source_enabled: local_source_enabled.unwrap_or(persisted.local_source_enabled),
+            local_source: local_source.or(persisted.local_source),
             context_words: context_words.unwrap_or(persisted.context_words),
         },
         Arc::new(move |payload| {
@@ -217,7 +221,7 @@ fn toggle_session_impl(app: &AppHandle, state: &AppState) {
     if state.controller.status().state == SessionState::Listening {
         let _ = stop_session_impl(state);
     } else {
-        let _ = start_session_impl(app, state, None, None);
+        let _ = start_session_impl(app, state, None, None, None, None);
     }
 }
 
@@ -448,9 +452,18 @@ fn start_session(
     app: AppHandle,
     state: State<'_, AppState>,
     remote_source: Option<String>,
+    local_source_enabled: Option<bool>,
+    local_source: Option<String>,
     context_words: Option<Vec<String>>,
 ) -> Result<SessionStatusPayload, String> {
-    start_session_impl(&app, &state, remote_source, context_words)
+    start_session_impl(
+        &app,
+        &state,
+        remote_source,
+        local_source_enabled,
+        local_source,
+        context_words,
+    )
 }
 
 #[tauri::command]

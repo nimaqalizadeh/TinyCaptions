@@ -8,6 +8,31 @@ use std::thread;
 
 pub const DEFAULT_REMOTE_SOURCE: &str = "BlackHole 2ch";
 
+pub fn is_loopback_source(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("blackhole")
+        || lower.contains("loopback")
+        || lower.contains("soundflower")
+        || lower.contains("vb-cable")
+}
+
+/// Resolves the system default non-loopback Audio Source for Local Source (`You`) capture.
+pub fn resolve_default_local_source(
+    sources: &[AudioSourceInfo],
+    remote_source: &str,
+) -> Option<String> {
+    if let Some(default_mic) = sources
+        .iter()
+        .find(|s| s.is_default && !is_loopback_source(&s.name) && s.name != remote_source)
+    {
+        return Some(default_mic.name.clone());
+    }
+    sources
+        .iter()
+        .find(|s| !is_loopback_source(&s.name) && s.name != remote_source)
+        .map(|s| s.name.clone())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSourceInfo {
@@ -32,7 +57,21 @@ pub trait AudioDeviceProvider: Send + Sync {
         &self,
         source_name: &str,
         on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String>;
+}
+
+fn format_audio_error(source_name: &str, raw_err: &str) -> String {
+    let lower = raw_err.to_lowercase();
+    if lower.contains("permission") || lower.contains("denied") || lower.contains("not authorized") {
+        format!(
+            "Permission denied for Audio Source {source_name}. Grant Microphone access in System Settings."
+        )
+    } else if lower.contains("no longer available") || lower.contains("disconnect") {
+        format!("Audio Source disconnected: {source_name} ({raw_err})")
+    } else {
+        format!("Audio Source {source_name} error: {raw_err}")
+    }
 }
 
 struct CpalCaptureHandle {
@@ -93,6 +132,7 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
         &self,
         source_name: &str,
         mut on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        mut on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String> {
         let target_name = source_name.to_string();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
@@ -139,8 +179,11 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
                 let sample_rate = supported.sample_rate().0;
                 let config: StreamConfig = supported.into();
 
-                let err_fn = |err| {
-                    eprintln!("[TinyCaptions] audio stream error: {err}");
+                let err_source_name = target_name.clone();
+                let err_fn = move |err: cpal::StreamError| {
+                    let msg = format_audio_error(&err_source_name, &err.to_string());
+                    eprintln!("[TinyCaptions] {msg}");
+                    on_error(msg);
                 };
 
                 let stream_res = match sample_format {
@@ -210,16 +253,18 @@ impl AudioDeviceProvider for CpalAudioDeviceProvider {
                 let stream = match stream_res {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(format!(
-                            "Failed to open Audio Source {target_name}: {e}"
+                        let _ = ready_tx.send(Err(format_audio_error(
+                            &target_name,
+                            &e.to_string(),
                         )));
                         return;
                     }
                 };
 
                 if let Err(e) = stream.play() {
-                    let _ = ready_tx.send(Err(format!(
-                        "Failed to start Audio Source {target_name}: {e}"
+                    let _ = ready_tx.send(Err(format_audio_error(
+                        &target_name,
+                        &e.to_string(),
                     )));
                     return;
                 }

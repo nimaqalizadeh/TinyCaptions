@@ -58,6 +58,7 @@ export class FakeBackendBridge implements BackendBridge {
   private status: SessionStatusPayload = {
     state: "idle",
     remoteSource: null,
+    localSource: null,
     error: null,
   };
   private transcriptHandlers = new Set<
@@ -188,9 +189,15 @@ export class FakeBackendBridge implements BackendBridge {
     if (this.startError) {
       throw new Error(this.startError);
     }
+    const localEnabled =
+      options?.localSourceEnabled ?? this.settings.localSourceEnabled;
+    const resolvedLocal = localEnabled
+      ? (options?.localSource ?? this.settings.localSource ?? "Built-in Microphone")
+      : null;
     this.status = {
       state: "listening",
       remoteSource: options?.remoteSource ?? this.settings.remoteSource,
+      localSource: resolvedLocal,
       error: null,
     };
     this.emitSessionStatus(this.status);
@@ -202,6 +209,7 @@ export class FakeBackendBridge implements BackendBridge {
     this.status = {
       state: "idle",
       remoteSource: null,
+      localSource: null,
       error: null,
     };
     this.emitSessionStatus(this.status);

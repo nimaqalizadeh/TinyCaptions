@@ -134,6 +134,8 @@ export class TauriBackendBridge implements BackendBridge {
   ): Promise<SessionStatusPayload> {
     return invoke<SessionStatusPayload>("start_session", {
       remoteSource: options?.remoteSource ?? null,
+      localSourceEnabled: options?.localSourceEnabled ?? null,
+      localSource: options?.localSource ?? null,
       contextWords: options?.contextWords ?? null,
     });
   }

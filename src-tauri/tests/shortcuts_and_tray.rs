@@ -230,6 +230,7 @@ impl AudioDeviceProvider for StubAudioDeviceProvider {
         &self,
         _source_name: &str,
         _on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        _on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String> {
         Ok(Box::new(DummyCaptureHandle))
     }
@@ -256,7 +257,7 @@ fn tray_menu_snapshot_reflects_listening_visibility_view_mode_and_click_through_
         .start_session(
             StartSessionRequest {
                 remote_source: Some(DEFAULT_REMOTE_SOURCE.into()),
-                context_words: Vec::new(),
+                ..StartSessionRequest::default()
             },
             Arc::new(|_| {}),
             Arc::new(|_| {}),

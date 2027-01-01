@@ -95,6 +95,7 @@ describe("Menu Bar Tray & Configurable Global Keyboard Shortcuts", () => {
       bridge.emitSessionStatus({
         state: "listening",
         remoteSource: "BlackHole 2ch",
+        localSource: null,
         error: null,
       });
     });

@@ -276,6 +276,13 @@ body,
   gap: 6px;
 }
 
+.settings-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .settings-select,
 .settings-textarea,
 .settings-input {
@@ -325,6 +332,7 @@ body,
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  gap: 4px;
   min-height: 0;
   margin-top: 6px;
 }
@@ -343,6 +351,10 @@ body,
   font-weight: 700;
   color: #93c5fd;
   letter-spacing: 0.02em;
+}
+
+.speaker-label-you {
+  color: #86efac;
 }
 
 .caption-text {

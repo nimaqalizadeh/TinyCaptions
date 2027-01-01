@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tinycaptions_lib::asr::{SessionController, SessionState, StartSessionRequest};
 use tinycaptions_lib::audio::{
-    AudioDeviceProvider, AudioSourceInfo, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE,
+    resolve_default_local_source, AudioDeviceProvider, AudioSourceInfo, CaptureHandle,
+    RawAudioChunk, DEFAULT_REMOTE_SOURCE,
 };
 use tinycaptions_lib::settings::{AppSettings, SettingsStore};
 
@@ -37,6 +38,7 @@ impl AudioDeviceProvider for DynamicFakeAudioDeviceProvider {
         &self,
         source_name: &str,
         _on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
+        _on_error: Box<dyn FnMut(String) + Send>,
     ) -> Result<Box<dyn CaptureHandle>, String> {
         let sources = self.sources.lock().unwrap();
         if !sources.iter().any(|s| s.name == source_name) {
@@ -74,14 +76,20 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
     let store = SettingsStore::load_or_default(path.clone());
     let initial = store.get();
     assert_eq!(initial.remote_source, DEFAULT_REMOTE_SOURCE);
+    assert!(!initial.local_source_enabled);
+    assert_eq!(initial.local_source, None);
+    assert!(initial.show_you_in_compact_bar);
     assert!(initial.context_words.is_empty());
     assert_eq!(initial.font_size, 18);
     assert!((initial.background_opacity - 0.86).abs() < 0.001);
 
-    // Update settings including out-of-range values & whitespace in context words
+    // Update settings including Local Source, Show You in Compact Bar, and whitespace in context words
     let saved = store
         .update(AppSettings {
             remote_source: "RODE NT-USB".into(),
+            local_source_enabled: true,
+            local_source: Some("  Wired Hands-Free Headset  ".into()),
+            show_you_in_compact_bar: false,
             context_words: vec![
                 " TinyCaptions ".into(),
                 "".into(),
@@ -95,6 +103,12 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
         .expect("updating settings should persist to disk");
 
     assert_eq!(saved.remote_source, "RODE NT-USB");
+    assert!(saved.local_source_enabled);
+    assert_eq!(
+        saved.local_source.as_deref(),
+        Some("Wired Hands-Free Headset")
+    );
+    assert!(!saved.show_you_in_compact_bar);
     assert_eq!(saved.context_words, vec!["TinyCaptions", "BlackHole"]);
     assert_eq!(saved.font_size, 24);
     assert!((saved.background_opacity - 0.72).abs() < 0.001);
@@ -153,6 +167,8 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
         .start_session(
             StartSessionRequest {
                 remote_source: Some("Wired Hands-Free Headset".into()),
+                local_source_enabled: false,
+                local_source: None,
                 context_words: vec![
                     " TinyCaptions ".into(),
                     "BlackHole".into(),
@@ -181,4 +197,53 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
 
     let stopped = controller.stop_session().expect("session should stop");
     assert_eq!(stopped.state, SessionState::Idle);
+}
+
+#[test]
+fn resolves_default_non_loopback_local_source() {
+    let sources_with_usb_default = vec![
+        AudioSourceInfo {
+            name: DEFAULT_REMOTE_SOURCE.into(),
+            is_default: false,
+        },
+        AudioSourceInfo {
+            name: "Built-in Microphone".into(),
+            is_default: false,
+        },
+        AudioSourceInfo {
+            name: "RODE NT-USB".into(),
+            is_default: true,
+        },
+    ];
+    assert_eq!(
+        resolve_default_local_source(&sources_with_usb_default, DEFAULT_REMOTE_SOURCE).as_deref(),
+        Some("RODE NT-USB")
+    );
+
+    // If OS default is BlackHole loopback, fall back to first non-loopback input
+    let sources_with_loopback_default = vec![
+        AudioSourceInfo {
+            name: DEFAULT_REMOTE_SOURCE.into(),
+            is_default: true,
+        },
+        AudioSourceInfo {
+            name: "Wired Hands-Free Headset".into(),
+            is_default: false,
+        },
+    ];
+    assert_eq!(
+        resolve_default_local_source(&sources_with_loopback_default, DEFAULT_REMOTE_SOURCE)
+            .as_deref(),
+        Some("Wired Hands-Free Headset")
+    );
+
+    // Only loopback present -> None
+    let only_loopback = vec![AudioSourceInfo {
+        name: DEFAULT_REMOTE_SOURCE.into(),
+        is_default: true,
+    }];
+    assert_eq!(
+        resolve_default_local_source(&only_loopback, DEFAULT_REMOTE_SOURCE),
+        None
+    );
 }

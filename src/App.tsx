@@ -39,6 +39,7 @@ export function App({ bridge }: AppProps) {
   const [status, setStatus] = useState<SessionStatusPayload>({
     state: "idle",
     remoteSource: null,
+    localSource: null,
     error: null,
   });
   const [othersLive, setOthersLive] = useState("");
@@ -264,6 +265,8 @@ export function App({ bridge }: AppProps) {
         setTurns([]);
         const next = await bridge.startSession({
           remoteSource: settings.remoteSource,
+          localSourceEnabled: settings.localSourceEnabled,
+          localSource: settings.localSource,
           contextWords: settings.contextWords,
         });
         setStatus(next);
@@ -273,6 +276,7 @@ export function App({ bridge }: AppProps) {
       setStatus({
         state: "error",
         remoteSource: status.remoteSource,
+        localSource: status.localSource,
         error: message,
       });
     } finally {
@@ -284,6 +288,16 @@ export function App({ bridge }: AppProps) {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
     void bridge.startDragging();
+  }
+
+  const hasYouChannel = settings.localSourceEnabled || youLive.length > 0;
+  const showYouSlot = hasYouChannel && settings.showYouInCompactBar;
+
+  function handleToggleShowYou() {
+    handleUpdateSettings({
+      ...settings,
+      showYouInCompactBar: !settings.showYouInCompactBar,
+    });
   }
 
   const statusLabel =
@@ -434,6 +448,17 @@ export function App({ bridge }: AppProps) {
             </div>
           ) : null}
 
+          {settings.viewMode === "compactBar" && hasYouChannel ? (
+            <button
+              type="button"
+              className="overlay-button"
+              aria-pressed={settings.showYouInCompactBar}
+              onClick={handleToggleShowYou}
+            >
+              {settings.showYouInCompactBar ? "Hide You" : "Show You"}
+            </button>
+          ) : null}
+
           <button
             type="button"
             className={`overlay-button${clickThrough ? " is-active" : ""}`}
@@ -499,6 +524,21 @@ export function App({ bridge }: AppProps) {
               {othersLive || (isListening ? "Waiting for speech…" : "Ready")}
             </p>
           </div>
+          {showYouSlot ? (
+            <div
+              className="caption-slot caption-slot-you"
+              aria-label="You live captions"
+              aria-live="polite"
+            >
+              <span className="speaker-label speaker-label-you">You</span>
+              <p
+                className="caption-text"
+                style={{ fontSize: `${settings.fontSize}px` }}
+              >
+                {youLive || (isListening ? "Waiting for speech…" : "Ready")}
+              </p>
+            </div>
+          ) : null}
         </div>
       )}
     </section>
