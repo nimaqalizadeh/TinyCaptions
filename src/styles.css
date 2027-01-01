@@ -413,6 +413,34 @@ body,
   word-break: break-word;
 }
 
+.caption-overlay[data-transparent="true"] .caption-text,
+.caption-overlay[data-transparent="true"] .sidebar-empty {
+  color: #0f172a;
+}
+
+.caption-overlay[data-transparent="true"] .speaker-label {
+  color: #1d4ed8;
+}
+
+.caption-overlay[data-transparent="true"] .speaker-label-you,
+.caption-overlay[data-transparent="true"] .speaker-label[data-speaker="You"] {
+  color: #15803d;
+}
+
+.caption-overlay[data-transparent="true"] .status-badge,
+.caption-overlay[data-transparent="true"] .turn-timestamp {
+  color: #1e293b;
+}
+
+.caption-overlay[data-transparent="true"] .status-badge[data-state="listening"] {
+  color: #15803d;
+}
+
+.caption-overlay[data-transparent="true"] .status-badge[data-state="error"],
+.caption-overlay[data-transparent="true"] .status-error {
+  color: #b91c1c;
+}
+
 .caption-slot .caption-text {
   max-height: calc(1.35em * 2);
   overflow-y: auto;
