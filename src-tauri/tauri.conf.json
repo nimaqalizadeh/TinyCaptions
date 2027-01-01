@@ -17,6 +17,8 @@
         "title": "TinyCaptions",
         "width": 720,
         "height": 168,
+        "minWidth": 480,
+        "minHeight": 140,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

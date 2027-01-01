@@ -9,8 +9,8 @@ pub mod tray;
 use asr::{SessionController, SessionState, SessionStatusPayload, StartSessionRequest};
 use audio::{AudioSourceInfo, CpalAudioDeviceProvider};
 use overlay::{
-    apply_window_bounds, compute_sidebar_bounds, compute_snap_bounds, compute_view_mode_bounds,
-    configure_overlay_window, work_area_for_window,
+    apply_min_size_for_view_mode, apply_window_bounds, compute_sidebar_bounds, compute_snap_bounds,
+    compute_view_mode_bounds, configure_overlay_window, work_area_for_window,
 };
 use settings::{
     AppSettings, SettingsStore, ShortcutSettings, SidebarDock, SnapPreset, ViewMode, WindowBounds,
@@ -155,6 +155,7 @@ fn set_view_mode_impl(
     next.view_mode = view_mode;
 
     if let Some(win) = app.get_webview_window("main") {
+        apply_min_size_for_view_mode(&win, view_mode);
         if let Some(work) = work_area_for_window(&win) {
             let target = compute_view_mode_bounds(view_mode, &next, work);
             apply_bounds_guarded(app, state, target)?;

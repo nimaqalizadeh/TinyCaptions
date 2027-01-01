@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tinycaptions_lib::overlay::{
-    compute_sidebar_bounds, compute_snap_bounds, compute_view_mode_bounds, WorkArea,
-    DEFAULT_COMPACT_BAR_HEIGHT, DEFAULT_COMPACT_BAR_WIDTH, DEFAULT_MINI_PILL_HEIGHT,
-    DEFAULT_MINI_PILL_WIDTH, DEFAULT_SIDEBAR_WIDTH,
+    compute_sidebar_bounds, compute_snap_bounds, compute_view_mode_bounds, min_size_for_view_mode,
+    WorkArea, DEFAULT_COMPACT_BAR_HEIGHT, DEFAULT_COMPACT_BAR_WIDTH, DEFAULT_MINI_PILL_HEIGHT,
+    DEFAULT_MINI_PILL_WIDTH, DEFAULT_SIDEBAR_WIDTH, MIN_COMPACT_BAR_HEIGHT, MIN_COMPACT_BAR_WIDTH,
 };
 use tinycaptions_lib::settings::{
     AppSettings, SettingsStore, SidebarDock, SnapPreset, ViewMode, ViewModeBounds, WindowBounds,
@@ -169,4 +169,20 @@ fn computes_all_six_snap_presets_sidebar_dock_and_clamped_restored_bounds() {
     let clamped = compute_view_mode_bounds(ViewMode::CompactBar, &offscreen_settings, work);
     assert_eq!(clamped.x, 2880 - bar_w as i32);
     assert_eq!(clamped.y, 50);
+
+    // Tiny saved Compact Bar bounds are clamped up to the minimum usable size
+    let mut tiny_settings = AppSettings::default();
+    tiny_settings.view_mode_bounds.compact_bar = Some(WindowBounds {
+        x: 100,
+        y: 100,
+        width: 40,
+        height: 10,
+    });
+    let enforced = compute_view_mode_bounds(ViewMode::CompactBar, &tiny_settings, work);
+    assert_eq!(enforced.width, MIN_COMPACT_BAR_WIDTH * 2);
+    assert_eq!(enforced.height, MIN_COMPACT_BAR_HEIGHT * 2);
+    assert_eq!(
+        min_size_for_view_mode(ViewMode::CompactBar),
+        (MIN_COMPACT_BAR_WIDTH, MIN_COMPACT_BAR_HEIGHT)
+    );
 }

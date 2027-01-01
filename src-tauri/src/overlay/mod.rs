@@ -1,13 +1,18 @@
 use crate::settings::{AppSettings, SidebarDock, SnapPreset, ViewMode, WindowBounds};
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub const DEFAULT_COMPACT_BAR_WIDTH: u32 = 720;
 pub const DEFAULT_COMPACT_BAR_HEIGHT: u32 = 168;
+pub const MIN_COMPACT_BAR_WIDTH: u32 = 480;
+pub const MIN_COMPACT_BAR_HEIGHT: u32 = 140;
 pub const DEFAULT_SIDEBAR_WIDTH: u32 = 360;
 pub const MIN_SIDEBAR_WIDTH: u32 = 280;
 pub const MAX_SIDEBAR_WIDTH: u32 = 600;
+pub const MIN_SIDEBAR_HEIGHT: u32 = 300;
 pub const DEFAULT_MINI_PILL_WIDTH: u32 = 184;
 pub const DEFAULT_MINI_PILL_HEIGHT: u32 = 44;
+pub const MIN_MINI_PILL_WIDTH: u32 = 160;
+pub const MIN_MINI_PILL_HEIGHT: u32 = 40;
 
 const SNAP_MARGIN_LOGICAL: f64 = 24.0;
 const SIDEBAR_MARGIN_LOGICAL: f64 = 12.0;
@@ -111,6 +116,26 @@ pub fn compute_sidebar_bounds(
     )
 }
 
+pub fn min_size_for_view_mode(mode: ViewMode) -> (u32, u32) {
+    match mode {
+        ViewMode::CompactBar => (MIN_COMPACT_BAR_WIDTH, MIN_COMPACT_BAR_HEIGHT),
+        ViewMode::TranscriptSidebar => (MIN_SIDEBAR_WIDTH, MIN_SIDEBAR_HEIGHT),
+        ViewMode::MiniPill => (MIN_MINI_PILL_WIDTH, MIN_MINI_PILL_HEIGHT),
+    }
+}
+
+pub fn apply_min_size_for_view_mode(win: &WebviewWindow, mode: ViewMode) {
+    let (min_w, min_h) = min_size_for_view_mode(mode);
+    let _ = win.set_min_size(Some(LogicalSize::new(min_w as f64, min_h as f64)));
+}
+
+fn enforce_min_bounds(mut bounds: WindowBounds, mode: ViewMode, work: WorkArea) -> WindowBounds {
+    let (min_w_logical, min_h_logical) = min_size_for_view_mode(mode);
+    bounds.width = bounds.width.max(scaled(min_w_logical, work.scale_factor));
+    bounds.height = bounds.height.max(scaled(min_h_logical, work.scale_factor));
+    clamp_bounds_to_work_area(bounds, work)
+}
+
 pub fn compute_view_mode_bounds(
     mode: ViewMode,
     settings: &AppSettings,
@@ -119,7 +144,7 @@ pub fn compute_view_mode_bounds(
     match mode {
         ViewMode::CompactBar => {
             if let Some(saved) = settings.view_mode_bounds.compact_bar {
-                clamp_bounds_to_work_area(saved, work)
+                enforce_min_bounds(saved, mode, work)
             } else {
                 let w = scaled(DEFAULT_COMPACT_BAR_WIDTH, work.scale_factor);
                 let h = scaled(DEFAULT_COMPACT_BAR_HEIGHT, work.scale_factor);
@@ -136,7 +161,7 @@ pub fn compute_view_mode_bounds(
         ),
         ViewMode::MiniPill => {
             if let Some(saved) = settings.view_mode_bounds.mini_pill {
-                clamp_bounds_to_work_area(saved, work)
+                enforce_min_bounds(saved, mode, work)
             } else {
                 let w = scaled(DEFAULT_MINI_PILL_WIDTH, work.scale_factor);
                 let h = scaled(DEFAULT_MINI_PILL_HEIGHT, work.scale_factor);
@@ -170,6 +195,7 @@ pub fn configure_overlay_window(win: &WebviewWindow, settings: &AppSettings) {
     let _ = win.set_always_on_top(true);
     let _ = win.set_visible_on_all_workspaces(true);
     let _ = win.set_content_protected(settings.hide_from_screen_share);
+    apply_min_size_for_view_mode(win, settings.view_mode);
 
     if let Some(work) = work_area_for_window(win) {
         let bounds = compute_view_mode_bounds(settings.view_mode, settings, work);
