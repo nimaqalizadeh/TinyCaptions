@@ -15,6 +15,41 @@ pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
 
 pub const MAX_CONTEXT_WORDS: usize = 64;
 
+pub const DEFAULT_SHORTCUT_TOGGLE_SESSION: &str = "CommandOrControl+Shift+L";
+pub const DEFAULT_SHORTCUT_TOGGLE_OVERLAY: &str = "CommandOrControl+Shift+H";
+pub const DEFAULT_SHORTCUT_TOGGLE_MINI_PILL: &str = "CommandOrControl+Shift+M";
+pub const DEFAULT_SHORTCUT_UNLOCK_CLICK_THROUGH: &str = "CommandOrControl+Shift+U";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutSettings {
+    pub toggle_session: String,
+    pub toggle_overlay: String,
+    pub toggle_mini_pill: String,
+    pub unlock_click_through: String,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            toggle_session: DEFAULT_SHORTCUT_TOGGLE_SESSION.to_string(),
+            toggle_overlay: DEFAULT_SHORTCUT_TOGGLE_OVERLAY.to_string(),
+            toggle_mini_pill: DEFAULT_SHORTCUT_TOGGLE_MINI_PILL.to_string(),
+            unlock_click_through: DEFAULT_SHORTCUT_UNLOCK_CLICK_THROUGH.to_string(),
+        }
+    }
+}
+
+impl ShortcutSettings {
+    pub fn sanitized(mut self) -> Self {
+        self.toggle_session = self.toggle_session.trim().to_string();
+        self.toggle_overlay = self.toggle_overlay.trim().to_string();
+        self.toggle_mini_pill = self.toggle_mini_pill.trim().to_string();
+        self.unlock_click_through = self.unlock_click_through.trim().to_string();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ViewMode {
@@ -91,6 +126,7 @@ pub struct AppSettings {
     pub sidebar_dock: SidebarDock,
     pub hide_from_screen_share: bool,
     pub view_mode_bounds: ViewModeBounds,
+    pub shortcuts: ShortcutSettings,
 }
 
 impl Default for AppSettings {
@@ -105,6 +141,7 @@ impl Default for AppSettings {
             sidebar_dock: SidebarDock::Right,
             hide_from_screen_share: true,
             view_mode_bounds: ViewModeBounds::default(),
+            shortcuts: ShortcutSettings::default(),
         }
     }
 }
@@ -126,6 +163,7 @@ impl AppSettings {
         } else {
             DEFAULT_BACKGROUND_OPACITY
         };
+        self.shortcuts = self.shortcuts.sanitized();
         self
     }
 }

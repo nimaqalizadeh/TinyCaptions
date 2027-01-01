@@ -37,6 +37,13 @@ export interface StartSessionOptions {
   contextWords?: string[];
 }
 
+export interface ShortcutSettings {
+  toggleSession: string;
+  toggleOverlay: string;
+  toggleMiniPill: string;
+  unlockClickThrough: string;
+}
+
 export interface AppSettings {
   remoteSource: string;
   contextWords: string[];
@@ -47,9 +54,17 @@ export interface AppSettings {
   sidebarDock: SidebarDock;
   hideFromScreenShare: boolean;
   viewModeBounds: ViewModeBounds;
+  shortcuts: ShortcutSettings;
 }
 
 export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
+
+export const DEFAULT_SHORTCUTS: ShortcutSettings = {
+  toggleSession: "CommandOrControl+Shift+L",
+  toggleOverlay: "CommandOrControl+Shift+H",
+  toggleMiniPill: "CommandOrControl+Shift+M",
+  unlockClickThrough: "CommandOrControl+Shift+U",
+};
 
 export const DEFAULT_VIEW_MODE_BOUNDS: ViewModeBounds = {
   compactBar: null,
@@ -67,6 +82,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidebarDock: "right",
   hideFromScreenShare: true,
   viewModeBounds: { ...DEFAULT_VIEW_MODE_BOUNDS },
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 export interface SessionStatusPayload {
