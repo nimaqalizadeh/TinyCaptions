@@ -11,7 +11,6 @@ import {
   type SessionStatusPayload,
   type ShortcutSettings,
   type SidebarDock,
-  type SnapPreset,
   type TranscriptTurn,
   type UnlistenFn,
   type ViewMode,
@@ -26,16 +25,6 @@ import {
 export interface AppProps {
   bridge: BackendBridge;
 }
-
-const SNAP_PRESETS: Array<{ preset: SnapPreset; label: string; short: string }> =
-  [
-    { preset: "bottom", label: "Snap Bottom", short: "B" },
-    { preset: "top", label: "Snap Top", short: "T" },
-    { preset: "topLeft", label: "Snap Top Left", short: "TL" },
-    { preset: "topRight", label: "Snap Top Right", short: "TR" },
-    { preset: "bottomLeft", label: "Snap Bottom Left", short: "BL" },
-    { preset: "bottomRight", label: "Snap Bottom Right", short: "BR" },
-  ];
 
 export function App({ bridge }: AppProps) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -256,16 +245,6 @@ export function App({ bridge }: AppProps) {
   async function handleSetSidebarDock(dock: SidebarDock) {
     setSettings((prev) => ({ ...prev, sidebarDock: dock }));
     const saved = await bridge.setSidebarDock(dock);
-    setSettings(saved);
-  }
-
-  async function handleSnapWindow(preset: SnapPreset) {
-    setSettings((prev) => ({
-      ...prev,
-      snapPreset: preset,
-      viewMode: "compactBar",
-    }));
-    const saved = await bridge.snapWindow(preset);
     setSettings(saved);
   }
 
@@ -524,26 +503,6 @@ export function App({ bridge }: AppProps) {
             </button>
           </div>
 
-          {settings.viewMode === "compactBar" ? (
-            <div className="toolbar-group" role="group" aria-label="Snap Presets">
-              {SNAP_PRESETS.map(({ preset, label, short }) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`overlay-button snap-button${
-                    settings.snapPreset === preset ? " is-active" : ""
-                  }`}
-                  aria-label={label}
-                  title={label}
-                  aria-pressed={settings.snapPreset === preset}
-                  onClick={() => void handleSnapWindow(preset)}
-                >
-                  {short}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
           {settings.viewMode === "transcriptSidebar" ? (
             <div className="toolbar-group" role="group" aria-label="Sidebar Dock">
               <button
@@ -636,11 +595,33 @@ export function App({ bridge }: AppProps) {
           </button>
           <button
             type="button"
-            className="session-button"
+            className={`session-button${isListening ? " is-listening" : ""}`}
+            aria-label={isListening ? "Stop Session" : "Start Session"}
+            title={isListening ? "Stop Session" : "Start Session"}
             onClick={() => void handleToggleSession()}
             disabled={busy || isFinalizing}
           >
-            {isListening ? "Stop Session" : "Start Session"}
+            {isListening ? (
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                aria-hidden="true"
+                data-icon="stop"
+              >
+                <rect x="1" y="1" width="8" height="8" rx="1.5" fill="#f8fafc" />
+              </svg>
+            ) : (
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 10 10"
+                aria-hidden="true"
+                data-icon="record"
+              >
+                <circle cx="5" cy="5" r="4.5" fill="#ef4444" />
+              </svg>
+            )}
           </button>
         </div>
       </div>

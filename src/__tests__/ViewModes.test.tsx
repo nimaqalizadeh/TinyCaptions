@@ -121,35 +121,22 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
     ).toHaveAttribute("data-sidebar-dock", "right");
   });
 
-  it("invokes all six Compact Bar snap presets through BackendBridge and reflects active preset", async () => {
+  it("omits Snap Preset buttons from Compact Bar and uses record/stop icon button for Session control", async () => {
     const user = userEvent.setup();
     const bridge = new FakeBackendBridge();
     render(<App bridge={bridge} />);
 
-    await user.click(screen.getByRole("button", { name: /^snap bottom$/i }));
-    await user.click(screen.getByRole("button", { name: /^snap top$/i }));
-    await user.click(screen.getByRole("button", { name: /^snap top left$/i }));
-    await user.click(
-      screen.getByRole("button", { name: /^snap top right$/i })
-    );
-    await user.click(
-      screen.getByRole("button", { name: /^snap bottom left$/i })
-    );
-    await user.click(
-      screen.getByRole("button", { name: /^snap bottom right$/i })
-    );
-
-    expect(bridge.snapWindowCalls).toEqual([
-      "bottom",
-      "top",
-      "topLeft",
-      "topRight",
-      "bottomLeft",
-      "bottomRight",
-    ]);
     expect(
-      screen.getByRole("button", { name: /^snap bottom right$/i })
-    ).toHaveAttribute("aria-pressed", "true");
+      screen.queryByRole("group", { name: /snap presets/i })
+    ).not.toBeInTheDocument();
+
+    const startBtn = screen.getByRole("button", { name: /^start session$/i });
+    expect(startBtn.querySelector('[data-icon="record"]')).toBeInTheDocument();
+
+    await user.click(startBtn);
+
+    const stopBtn = screen.getByRole("button", { name: /^stop session$/i });
+    expect(stopBtn.querySelector('[data-icon="stop"]')).toBeInTheDocument();
   });
 
   it("toggles Lock (click-through) via BackendBridge, shows unlock guidance, and unlocks via external event or button", async () => {
