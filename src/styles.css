@@ -123,9 +123,9 @@ body,
 .overlay-button,
 .session-button {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(15, 18, 24, 0.44);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 600;
@@ -149,8 +149,8 @@ body,
 }
 
 .overlay-button.is-active {
-  background: rgba(147, 197, 253, 0.28);
-  border-color: rgba(147, 197, 253, 0.7);
+  background: rgba(59, 130, 246, 0.42);
+  border-color: rgba(147, 197, 253, 0.78);
 }
 
 .snap-button {
@@ -248,7 +248,7 @@ body,
 
 .overlay-button:hover:not(:disabled),
 .session-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(15, 18, 24, 0.62);
 }
 
 .overlay-button:disabled,
