@@ -82,8 +82,15 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
     assert!(initial.context_words.is_empty());
     assert_eq!(initial.font_size, 18);
     assert!((initial.background_opacity - 0.86).abs() < 0.001);
+    assert!(
+        initial.archive_dir.ends_with("Documents/TinyCaptions")
+            || initial.archive_dir.ends_with("Documents\\TinyCaptions"),
+        "default archive_dir should point to Documents/TinyCaptions, got: {}",
+        initial.archive_dir
+    );
+    assert!(initial.save_audio_wav);
 
-    // Update settings including Local Source, Show You in Compact Bar, and whitespace in context words
+    // Update settings including Local Source, Show You in Compact Bar, archive settings, and whitespace in context words
     let saved = store
         .update(AppSettings {
             remote_source: "RODE NT-USB".into(),
@@ -98,6 +105,8 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
             ],
             font_size: 24,
             background_opacity: 0.72,
+            archive_dir: "  /tmp/my-session-archives  ".into(),
+            save_audio_wav: false,
             ..AppSettings::default()
         })
         .expect("updating settings should persist to disk");
@@ -112,6 +121,8 @@ fn settings_store_defaults_and_round_trips_across_restarts() {
     assert_eq!(saved.context_words, vec!["TinyCaptions", "BlackHole"]);
     assert_eq!(saved.font_size, 24);
     assert!((saved.background_opacity - 0.72).abs() < 0.001);
+    assert_eq!(saved.archive_dir, "/tmp/my-session-archives");
+    assert!(!saved.save_audio_wav);
     assert!(path.exists(), "settings file should be created on disk");
 
     // Simulate application restart by loading a fresh store from the same path
@@ -175,6 +186,7 @@ fn refreshes_audio_sources_dynamically_and_applies_context_words_to_new_session(
                     "".into(),
                     "Kubernetes".into(),
                 ],
+                ..Default::default()
             },
             Arc::new(|_| {}),
             Arc::new(|_| {}),

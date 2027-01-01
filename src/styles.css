@@ -72,6 +72,14 @@ body,
   text-overflow: ellipsis;
 }
 
+.status-archive {
+  font-size: 11px;
+  color: #86efac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -284,6 +292,7 @@ body,
 }
 
 .settings-select,
+.settings-input,
 .settings-textarea {
   flex: 1;
   box-sizing: border-box;

@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type AudioSourceInfo,
+  type SessionArchiveInfo,
   type SessionStatusPayload,
   type SidebarDock,
   type SnapPreset,
@@ -46,6 +47,8 @@ export class FakeBackendBridge implements BackendBridge {
   public startCalls: Array<StartSessionOptions | undefined> = [];
   public stopCalls = 0;
   public dragCalls = 0;
+  public copiedTexts: string[] = [];
+  public nextStopArchive: SessionArchiveInfo | null = null;
   public startError: string | null = null;
   public clickThrough = false;
 
@@ -54,6 +57,7 @@ export class FakeBackendBridge implements BackendBridge {
     remoteSource: null,
     localSource: null,
     error: null,
+    lastArchive: null,
   };
   private transcriptHandlers = new Set<
     (payload: TranscriptUpdatePayload) => void
@@ -145,6 +149,7 @@ export class FakeBackendBridge implements BackendBridge {
       remoteSource: options?.remoteSource ?? this.settings.remoteSource,
       localSource: resolvedLocal,
       error: null,
+      lastArchive: null,
     };
     this.emitSessionStatus(this.status);
     return { ...this.status };
@@ -157,6 +162,7 @@ export class FakeBackendBridge implements BackendBridge {
       remoteSource: null,
       localSource: null,
       error: null,
+      lastArchive: this.nextStopArchive,
     };
     this.emitSessionStatus(this.status);
     return { ...this.status };
@@ -178,6 +184,10 @@ export class FakeBackendBridge implements BackendBridge {
     return () => {
       this.statusHandlers.delete(handler);
     };
+  }
+
+  async copyToClipboard(text: string): Promise<void> {
+    this.copiedTexts.push(text);
   }
 
   async startDragging(): Promise<void> {

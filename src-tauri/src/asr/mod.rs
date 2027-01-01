@@ -1,9 +1,11 @@
+use crate::archive::{write_session_archive, ArchiveInput, SessionArchiveInfo};
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::{
     resolve_default_local_source, AudioDeviceProvider, CaptureHandle, RawAudioChunk,
     DEFAULT_REMOTE_SOURCE,
 };
-use crate::settings::sanitize_context_words;
+use crate::settings::{expand_archive_dir, sanitize_context_words};
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,13 +31,28 @@ pub enum SessionState {
     Error,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StartSessionRequest {
     pub remote_source: Option<String>,
     pub local_source_enabled: bool,
     pub local_source: Option<String>,
     pub context_words: Vec<String>,
+    pub archive_dir: Option<String>,
+    pub save_audio_wav: bool,
+}
+
+impl Default for StartSessionRequest {
+    fn default() -> Self {
+        Self {
+            remote_source: None,
+            local_source_enabled: false,
+            local_source: None,
+            context_words: Vec::new(),
+            archive_dir: None,
+            save_audio_wav: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +62,7 @@ pub struct SessionStatusPayload {
     pub remote_source: Option<String>,
     pub local_source: Option<String>,
     pub error: Option<String>,
+    pub last_archive: Option<SessionArchiveInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -244,7 +262,7 @@ enum WorkerMsg {
 struct ChannelWorker {
     capture_handle: Option<Box<dyn CaptureHandle>>,
     worker_tx: mpsc::SyncSender<WorkerMsg>,
-    worker_join: Option<thread::JoinHandle<()>>,
+    worker_join: Option<thread::JoinHandle<Vec<f32>>>,
 }
 
 impl ChannelWorker {
@@ -252,17 +270,23 @@ impl ChannelWorker {
         drop(self.capture_handle.take());
     }
 
-    fn finish_worker(&mut self) {
+    fn finish_worker(&mut self) -> Vec<f32> {
         let _ = self.worker_tx.send(WorkerMsg::Stop);
         if let Some(join) = self.worker_join.take() {
-            let _ = join.join();
+            return join.join().unwrap_or_default();
         }
+        Vec::new()
     }
 }
 
 struct ActiveSession {
     remote: ChannelWorker,
     local: Option<ChannelWorker>,
+    started_at: DateTime<Local>,
+    archive_dir: Option<PathBuf>,
+    save_audio_wav: bool,
+    remote_source: Option<String>,
+    local_source: Option<String>,
     on_status: StatusCallback,
 }
 
@@ -289,6 +313,7 @@ impl SessionController {
                 remote_source: None,
                 local_source: None,
                 error: None,
+                last_archive: None,
             })),
             applied_context_words: Mutex::new(Vec::new()),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
@@ -333,6 +358,7 @@ impl SessionController {
         source_name: &str,
         models: Arc<Models>,
         context_words: Vec<String>,
+        record_audio: bool,
         on_transcript: TranscriptCallback,
         on_status: StatusCallback,
     ) -> Result<ChannelWorker, String> {
@@ -391,7 +417,7 @@ impl SessionController {
                         let _ = init_tx.send(Err(format!(
                             "Failed to create TinyASR English session: {e}"
                         )));
-                        return;
+                        return Vec::new();
                     }
                 };
                 if !context_words.is_empty() {
@@ -402,6 +428,7 @@ impl SessionController {
                 let _ = init_tx.send(Ok(()));
 
                 let mut resampler: Option<StreamingResampler> = None;
+                let mut recorded_pcm: Vec<f32> = Vec::new();
 
                 while let Ok(msg) = worker_rx.recv() {
                     match msg {
@@ -412,6 +439,9 @@ impl SessionController {
                             let pcm_16k = r.push_interleaved(&chunk.samples);
                             if pcm_16k.is_empty() {
                                 continue;
+                            }
+                            if record_audio {
+                                recorded_pcm.extend_from_slice(&pcm_16k);
                             }
                             let events = session.push(&pcm_16k);
                             if !events.is_empty() {
@@ -459,6 +489,7 @@ impl SessionController {
                         }
                     }
                 }
+                recorded_pcm
             })
             .map_err(|e| format!("Failed to spawn ASR worker thread: {e}"))?;
 
@@ -493,6 +524,7 @@ impl SessionController {
             remote_source,
             local_source,
             error: Some(err.to_string()),
+            last_archive: None,
         };
         *self.status.lock().unwrap() = err_status.clone();
         on_status(err_status);
@@ -581,6 +613,15 @@ impl SessionController {
             }
         };
 
+        let archive_dir = request
+            .archive_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(expand_archive_dir);
+        let save_audio_wav = request.save_audio_wav;
+        let record_audio = archive_dir.is_some() && save_audio_wav;
+
         // Reset transcript for the new Session
         {
             let mut tr = self.transcript.lock().unwrap();
@@ -592,6 +633,7 @@ impl SessionController {
             &remote_source,
             Arc::clone(&models),
             context_words.clone(),
+            record_audio,
             Arc::clone(&on_transcript),
             Arc::clone(&on_status),
         ) {
@@ -608,6 +650,7 @@ impl SessionController {
                 local_name,
                 Arc::clone(&models),
                 context_words.clone(),
+                record_audio,
                 Arc::clone(&on_transcript),
                 Arc::clone(&on_status),
             ) {
@@ -615,7 +658,7 @@ impl SessionController {
                 Err(err) => {
                     // Clean up remote capture and worker so no handles leak
                     remote_worker.stop_capture();
-                    remote_worker.finish_worker();
+                    let _ = remote_worker.finish_worker();
                     self.set_error_status(Some(remote_source), local_source, &err, &on_status);
                     return Err(err);
                 }
@@ -626,15 +669,21 @@ impl SessionController {
 
         let listening_status = SessionStatusPayload {
             state: SessionState::Listening,
-            remote_source: Some(remote_source),
-            local_source,
+            remote_source: Some(remote_source.clone()),
+            local_source: local_source.clone(),
             error: None,
+            last_archive: None,
         };
         *self.applied_context_words.lock().unwrap() = context_words;
         *self.status.lock().unwrap() = listening_status.clone();
         *self.active.lock().unwrap() = Some(ActiveSession {
             remote: remote_worker,
             local: local_worker,
+            started_at: Local::now(),
+            archive_dir,
+            save_audio_wav,
+            remote_source: Some(remote_source),
+            local_source,
             on_status: Arc::clone(&on_status),
         });
         on_status(listening_status.clone());
@@ -653,32 +702,65 @@ impl SessionController {
             local.stop_capture();
         }
 
-        let (remote_source, local_source) = {
-            let st = self.status.lock().unwrap();
-            (st.remote_source.clone(), st.local_source.clone())
-        };
         let finalizing_status = SessionStatusPayload {
             state: SessionState::Finalizing,
-            remote_source,
-            local_source,
+            remote_source: active.remote_source.clone(),
+            local_source: active.local_source.clone(),
             error: None,
+            last_archive: None,
         };
         *self.status.lock().unwrap() = finalizing_status.clone();
         (active.on_status)(finalizing_status);
 
-        active.remote.finish_worker();
-        if let Some(ref mut local) = active.local {
-            local.finish_worker();
-        }
-
-        let idle_status = SessionStatusPayload {
-            state: SessionState::Idle,
-            remote_source: None,
-            local_source: None,
-            error: None,
+        let remote_pcm = active.remote.finish_worker();
+        let local_pcm = match active.local.as_mut() {
+            Some(local) => local.finish_worker(),
+            None => Vec::new(),
         };
-        *self.status.lock().unwrap() = idle_status.clone();
-        (active.on_status)(idle_status.clone());
-        Ok(idle_status)
+
+        let ended_at = Local::now();
+        let final_turns = self.transcript.lock().unwrap().turns.clone();
+
+        let final_status = if let Some(ref root) = active.archive_dir {
+            match write_session_archive(ArchiveInput {
+                archive_root: root,
+                started_at: active.started_at,
+                ended_at,
+                language: LANGUAGE_EN,
+                remote_source: active.remote_source.as_deref(),
+                local_source: active.local_source.as_deref(),
+                turns: &final_turns,
+                save_audio_wav: active.save_audio_wav,
+                remote_pcm_16k: &remote_pcm,
+                local_pcm_16k: &local_pcm,
+            }) {
+                Ok(archive_info) => SessionStatusPayload {
+                    state: SessionState::Idle,
+                    remote_source: None,
+                    local_source: None,
+                    error: None,
+                    last_archive: archive_info,
+                },
+                Err(err) => SessionStatusPayload {
+                    state: SessionState::Error,
+                    remote_source: None,
+                    local_source: None,
+                    error: Some(err),
+                    last_archive: None,
+                },
+            }
+        } else {
+            SessionStatusPayload {
+                state: SessionState::Idle,
+                remote_source: None,
+                local_source: None,
+                error: None,
+                last_archive: None,
+            }
+        };
+
+        *self.status.lock().unwrap() = final_status.clone();
+        (active.on_status)(final_status.clone());
+        Ok(final_status)
     }
 }

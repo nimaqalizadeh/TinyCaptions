@@ -38,6 +38,7 @@ export interface BackendBridge {
   onSessionStatus(
     handler: (payload: SessionStatusPayload) => void
   ): Promise<UnlistenFn>;
+  copyToClipboard(text: string): Promise<void>;
   startDragging(): Promise<void>;
 }
 
@@ -115,6 +116,10 @@ export class TauriBackendBridge implements BackendBridge {
     return listen<SessionStatusPayload>(EVENT_SESSION_STATUS, (event) => {
       handler(event.payload);
     });
+  }
+
+  async copyToClipboard(text: string): Promise<void> {
+    await invoke<void>("copy_to_clipboard", { text });
   }
 
   async startDragging(): Promise<void> {

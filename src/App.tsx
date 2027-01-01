@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { BackendBridge } from "./bridge/BackendBridge";
 import {
   DEFAULT_SETTINGS,
@@ -13,6 +13,7 @@ import {
 } from "./bridge/types";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptSidebar } from "./components/TranscriptSidebar";
+import { formatTranscriptForCopy } from "./utils/formatTranscript";
 
 export interface AppProps {
   bridge: BackendBridge;
@@ -46,6 +47,8 @@ export function App({ bridge }: AppProps) {
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [clickThrough, setClickThrough] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -106,6 +109,9 @@ export function App({ bridge }: AppProps) {
 
     return () => {
       active = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -231,6 +237,35 @@ export function App({ bridge }: AppProps) {
 
   const hasYouChannel = settings.localSourceEnabled || youLive.length > 0;
   const showYouSlot = hasYouChannel && settings.showYouInCompactBar;
+  const formattedTranscript = formatTranscriptForCopy(
+    turns,
+    othersLive,
+    youLive
+  );
+  const hasTranscript = formattedTranscript.length > 0;
+
+  async function handleCopyTranscript() {
+    if (!hasTranscript) return;
+    try {
+      await bridge.copyToClipboard(formattedTranscript);
+      setCopied(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 2000);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStatus((prev) => ({ ...prev, error: message }));
+    }
+  }
+
+  const savedArchiveLabel = status.lastArchive?.directory
+    ? status.lastArchive.directory.split(/[\\/]/).filter(Boolean).pop() ??
+      status.lastArchive.directory
+    : null;
 
   function handleToggleShowYou() {
     handleUpdateSettings({
@@ -306,6 +341,14 @@ export function App({ bridge }: AppProps) {
           {status.error ? (
             <span className="status-error" role="status">
               {status.error}
+            </span>
+          ) : savedArchiveLabel && status.lastArchive ? (
+            <span
+              className="status-archive"
+              role="status"
+              title={status.lastArchive.directory}
+            >
+              Saved: {savedArchiveLabel}
             </span>
           ) : null}
         </div>
@@ -396,6 +439,14 @@ export function App({ bridge }: AppProps) {
             </button>
           ) : null}
 
+          <button
+            type="button"
+            className={`overlay-button${copied ? " is-active" : ""}`}
+            onClick={() => void handleCopyTranscript()}
+            disabled={!hasTranscript}
+          >
+            {copied ? "Copied!" : "Copy Transcript"}
+          </button>
           <button
             type="button"
             className={`overlay-button${clickThrough ? " is-active" : ""}`}

@@ -15,6 +15,44 @@ pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
 
 pub const MAX_CONTEXT_WORDS: usize = 64;
 
+pub fn default_archive_dir() -> String {
+    let base = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match base {
+        Some(home) => home
+            .join("Documents")
+            .join("TinyCaptions")
+            .to_string_lossy()
+            .into_owned(),
+        None => PathBuf::from("Documents")
+            .join("TinyCaptions")
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+pub fn expand_archive_dir(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::from(default_archive_dir());
+    }
+    if trimmed == "~" {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home);
+        }
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ViewMode {
@@ -94,6 +132,8 @@ pub struct AppSettings {
     pub sidebar_dock: SidebarDock,
     pub hide_from_screen_share: bool,
     pub view_mode_bounds: ViewModeBounds,
+    pub archive_dir: String,
+    pub save_audio_wav: bool,
 }
 
 impl Default for AppSettings {
@@ -111,6 +151,8 @@ impl Default for AppSettings {
             sidebar_dock: SidebarDock::Right,
             hide_from_screen_share: true,
             view_mode_bounds: ViewModeBounds::default(),
+            archive_dir: default_archive_dir(),
+            save_audio_wav: true,
         }
     }
 }
@@ -142,6 +184,12 @@ impl AppSettings {
                 .clamp(MIN_BACKGROUND_OPACITY, MAX_BACKGROUND_OPACITY)
         } else {
             DEFAULT_BACKGROUND_OPACITY
+        };
+        let trimmed_archive = self.archive_dir.trim();
+        self.archive_dir = if trimmed_archive.is_empty() {
+            default_archive_dir()
+        } else {
+            trimmed_archive.to_string()
         };
         self
     }

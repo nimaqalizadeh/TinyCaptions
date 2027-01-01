@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod asr;
 pub mod audio;
 pub mod overlay;
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub const EVENT_TRANSCRIPT_UPDATE: &str = "transcript-update";
 pub const EVENT_SESSION_STATUS: &str = "session-status";
@@ -227,6 +229,8 @@ fn start_session(
             local_source_enabled: local_source_enabled.unwrap_or(persisted.local_source_enabled),
             local_source: local_source.or(persisted.local_source),
             context_words: context_words.unwrap_or(persisted.context_words),
+            archive_dir: Some(persisted.archive_dir),
+            save_audio_wav: persisted.save_audio_wav,
         },
         Arc::new(move |payload| {
             let _ = app_transcript.emit(EVENT_TRANSCRIPT_UPDATE, payload);
@@ -242,9 +246,17 @@ fn stop_session(state: State<'_, AppState>) -> Result<SessionStatusPayload, Stri
     state.controller.stop_session()
 }
 
+#[tauri::command]
+fn copy_to_clipboard(app: AppHandle, text: String) -> Result<(), String> {
+    app.clipboard()
+        .write_text(text)
+        .map_err(|e| format!("Failed to copy transcript to clipboard: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let models_dir = resolve_models_dir(app.handle());
             let settings_path = resolve_settings_path(app.handle());
@@ -299,6 +311,7 @@ pub fn run() {
             get_session_status,
             start_session,
             stop_session,
+            copy_to_clipboard,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TinyCaptions");

@@ -190,6 +190,7 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
                 local_source_enabled: true,
                 local_source: None, // should auto-resolve to system default non-loopback: RODE NT-USB
                 context_words: vec!["TinyCaptions".into()],
+                ..Default::default()
             },
             Arc::new(move |payload| {
                 updates_cb.lock().unwrap().push(payload);
@@ -352,6 +353,7 @@ fn permission_denied_local_source_cleans_up_remote_and_surfaces_error() {
                 local_source_enabled: true,
                 local_source: Some("RODE NT-USB".into()),
                 context_words: Vec::new(),
+                ..Default::default()
             },
             Arc::new(|_| {}),
             Arc::new(|_| {}),
@@ -404,6 +406,7 @@ fn mid_session_disconnect_surfaces_clear_error_and_allows_recovery() {
                 local_source_enabled: true,
                 local_source: Some("RODE NT-USB".into()),
                 context_words: Vec::new(),
+                ..Default::default()
             },
             Arc::new(|_| {}),
             Arc::new(move |st| {
@@ -450,6 +453,7 @@ fn mid_session_disconnect_surfaces_clear_error_and_allows_recovery() {
                 local_source_enabled: false,
                 local_source: None,
                 context_words: Vec::new(),
+                ..Default::default()
             },
             Arc::new(|_| {}),
             Arc::new(|_| {}),

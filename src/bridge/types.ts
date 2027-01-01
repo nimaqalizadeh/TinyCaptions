@@ -39,6 +39,13 @@ export interface StartSessionOptions {
   contextWords?: string[];
 }
 
+export interface SessionArchiveInfo {
+  directory: string;
+  markdownPath: string;
+  jsonPath: string;
+  audioPath: string | null;
+}
+
 export interface AppSettings {
   remoteSource: string;
   localSourceEnabled: boolean;
@@ -52,9 +59,12 @@ export interface AppSettings {
   sidebarDock: SidebarDock;
   hideFromScreenShare: boolean;
   viewModeBounds: ViewModeBounds;
+  archiveDir: string;
+  saveAudioWav: boolean;
 }
 
 export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
+export const DEFAULT_ARCHIVE_DIR = "~/Documents/TinyCaptions";
 
 export const DEFAULT_VIEW_MODE_BOUNDS: ViewModeBounds = {
   compactBar: null,
@@ -75,6 +85,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidebarDock: "right",
   hideFromScreenShare: true,
   viewModeBounds: { ...DEFAULT_VIEW_MODE_BOUNDS },
+  archiveDir: DEFAULT_ARCHIVE_DIR,
+  saveAudioWav: true,
 };
 
 export interface SessionStatusPayload {
@@ -82,6 +94,7 @@ export interface SessionStatusPayload {
   remoteSource: string | null;
   localSource: string | null;
   error: string | null;
+  lastArchive?: SessionArchiveInfo | null;
 }
 
 export interface TranscriptWord {

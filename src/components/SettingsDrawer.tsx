@@ -242,6 +242,40 @@ export function SettingsDrawer({
       </div>
 
       <div className="settings-field">
+        <label htmlFor="archive-dir-input" className="settings-label">
+          Session Archive Folder
+        </label>
+        <input
+          id="archive-dir-input"
+          aria-label="Session Archive Folder"
+          type="text"
+          className="settings-input"
+          placeholder="~/Documents/TinyCaptions"
+          value={settings.archiveDir}
+          onChange={(e) =>
+            onUpdateSettings({
+              ...settings,
+              archiveDir: e.target.value,
+            })
+          }
+        />
+        <label className="settings-checkbox-row" htmlFor="save-audio-wav-toggle">
+          <input
+            id="save-audio-wav-toggle"
+            type="checkbox"
+            checked={settings.saveAudioWav}
+            onChange={(e) =>
+              onUpdateSettings({
+                ...settings,
+                saveAudioWav: e.target.checked,
+              })
+            }
+          />
+          <span className="settings-label">Save Audio WAV (16 kHz mono)</span>
+        </label>
+      </div>
+
+      <div className="settings-field">
         <label className="settings-checkbox-row" htmlFor="screen-share-toggle">
           <input
             id="screen-share-toggle"
