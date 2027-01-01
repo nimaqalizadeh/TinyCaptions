@@ -2,6 +2,31 @@ export type Speaker = "Others" | "You";
 
 export type SessionState = "idle" | "listening" | "finalizing" | "error";
 
+export type ViewMode = "compactBar" | "transcriptSidebar" | "miniPill";
+
+export type SnapPreset =
+  | "bottom"
+  | "top"
+  | "topLeft"
+  | "topRight"
+  | "bottomLeft"
+  | "bottomRight";
+
+export type SidebarDock = "left" | "right";
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ViewModeBounds {
+  compactBar: WindowBounds | null;
+  transcriptSidebar: WindowBounds | null;
+  miniPill: WindowBounds | null;
+}
+
 export interface AudioSourceInfo {
   name: string;
   isDefault: boolean;
@@ -17,15 +42,31 @@ export interface AppSettings {
   contextWords: string[];
   fontSize: number;
   backgroundOpacity: number;
+  viewMode: ViewMode;
+  snapPreset: SnapPreset;
+  sidebarDock: SidebarDock;
+  hideFromScreenShare: boolean;
+  viewModeBounds: ViewModeBounds;
 }
 
 export const DEFAULT_REMOTE_SOURCE = "BlackHole 2ch";
+
+export const DEFAULT_VIEW_MODE_BOUNDS: ViewModeBounds = {
+  compactBar: null,
+  transcriptSidebar: null,
+  miniPill: null,
+};
 
 export const DEFAULT_SETTINGS: AppSettings = {
   remoteSource: DEFAULT_REMOTE_SOURCE,
   contextWords: [],
   fontSize: 18,
   backgroundOpacity: 0.86,
+  viewMode: "compactBar",
+  snapPreset: "bottom",
+  sidebarDock: "right",
+  hideFromScreenShare: true,
+  viewModeBounds: { ...DEFAULT_VIEW_MODE_BOUNDS },
 };
 
 export interface SessionStatusPayload {

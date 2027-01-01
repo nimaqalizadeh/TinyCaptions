@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
+import { DEFAULT_SETTINGS } from "../bridge/types";
 
 describe("Caption Overlay Settings", () => {
   it("restores persisted font size and background opacity on launch", async () => {
     const bridge = new FakeBackendBridge();
     bridge.settings = {
+      ...DEFAULT_SETTINGS,
       remoteSource: "USB Audio Device",
       contextWords: ["TinyCaptions", "BlackHole"],
       fontSize: 24,

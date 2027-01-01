@@ -15,6 +15,70 @@ pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
 
 pub const MAX_CONTEXT_WORDS: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewMode {
+    #[default]
+    CompactBar,
+    TranscriptSidebar,
+    MiniPill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SnapPreset {
+    #[default]
+    Bottom,
+    Top,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarDock {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewModeBounds {
+    pub compact_bar: Option<WindowBounds>,
+    pub transcript_sidebar: Option<WindowBounds>,
+    pub mini_pill: Option<WindowBounds>,
+}
+
+impl ViewModeBounds {
+    pub fn get(&self, mode: ViewMode) -> Option<WindowBounds> {
+        match mode {
+            ViewMode::CompactBar => self.compact_bar,
+            ViewMode::TranscriptSidebar => self.transcript_sidebar,
+            ViewMode::MiniPill => self.mini_pill,
+        }
+    }
+
+    pub fn set(&mut self, mode: ViewMode, bounds: WindowBounds) {
+        match mode {
+            ViewMode::CompactBar => self.compact_bar = Some(bounds),
+            ViewMode::TranscriptSidebar => self.transcript_sidebar = Some(bounds),
+            ViewMode::MiniPill => self.mini_pill = Some(bounds),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -22,6 +86,11 @@ pub struct AppSettings {
     pub context_words: Vec<String>,
     pub font_size: u32,
     pub background_opacity: f32,
+    pub view_mode: ViewMode,
+    pub snap_preset: SnapPreset,
+    pub sidebar_dock: SidebarDock,
+    pub hide_from_screen_share: bool,
+    pub view_mode_bounds: ViewModeBounds,
 }
 
 impl Default for AppSettings {
@@ -31,6 +100,11 @@ impl Default for AppSettings {
             context_words: Vec::new(),
             font_size: DEFAULT_FONT_SIZE,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
+            view_mode: ViewMode::CompactBar,
+            snap_preset: SnapPreset::Bottom,
+            sidebar_dock: SidebarDock::Right,
+            hide_from_screen_share: true,
+            view_mode_bounds: ViewModeBounds::default(),
         }
     }
 }

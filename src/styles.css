@@ -75,7 +75,26 @@ body,
 .header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.hover-toolbar {
+  opacity: 0.25;
+  transition: opacity 140ms ease;
+}
+
+.caption-overlay:hover .hover-toolbar,
+.caption-overlay:focus-within .hover-toolbar,
+.caption-overlay.controls-pinned .hover-toolbar,
+.caption-overlay.is-locked .hover-toolbar {
+  opacity: 1;
+}
+
+.toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
 .overlay-button,
@@ -85,9 +104,106 @@ body,
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.12);
   color: #f8fafc;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 4px 12px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.overlay-button.is-active {
+  background: rgba(147, 197, 253, 0.28);
+  border-color: rgba(147, 197, 253, 0.7);
+}
+
+.snap-button {
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+.lock-banner {
+  font-size: 11px;
+  color: #fde68a;
+  white-space: nowrap;
+}
+
+.caption-overlay.mini-pill {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: grab;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #94a3b8;
+}
+
+.status-dot[data-state="listening"] {
+  background: #4ade80;
+}
+
+.status-dot[data-state="error"] {
+  background: #f87171;
+}
+
+.caption-overlay.transcript-sidebar {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.transcript-sidebar-history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+  user-select: text;
+}
+
+.transcript-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.turn-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.turn-timestamp {
+  font-size: 11px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.speaker-label[data-speaker="You"] {
+  color: #86efac;
+}
+
+.sidebar-turn-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.sidebar-empty {
+  margin: 0;
+  color: #cbd5e1;
+}
+
+.settings-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
 }
 

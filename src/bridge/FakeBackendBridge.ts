@@ -4,26 +4,50 @@ import {
   type AppSettings,
   type AudioSourceInfo,
   type SessionStatusPayload,
+  type SidebarDock,
+  type SnapPreset,
   type StartSessionOptions,
   type TranscriptUpdatePayload,
   type UnlistenFn,
+  type ViewMode,
 } from "./types";
+
+function cloneSettings(settings: AppSettings): AppSettings {
+  return {
+    ...settings,
+    contextWords: [...settings.contextWords],
+    viewModeBounds: {
+      compactBar: settings.viewModeBounds.compactBar
+        ? { ...settings.viewModeBounds.compactBar }
+        : null,
+      transcriptSidebar: settings.viewModeBounds.transcriptSidebar
+        ? { ...settings.viewModeBounds.transcriptSidebar }
+        : null,
+      miniPill: settings.viewModeBounds.miniPill
+        ? { ...settings.viewModeBounds.miniPill }
+        : null,
+    },
+  };
+}
 
 export class FakeBackendBridge implements BackendBridge {
   public audioSources: AudioSourceInfo[] = [
     { name: "BlackHole 2ch", isDefault: false },
     { name: "Built-in Microphone", isDefault: true },
   ];
-  public settings: AppSettings = {
-    ...DEFAULT_SETTINGS,
-    contextWords: [...DEFAULT_SETTINGS.contextWords],
-  };
+  public settings: AppSettings = cloneSettings(DEFAULT_SETTINGS);
   public listAudioSourcesCalls = 0;
   public updateSettingsCalls: AppSettings[] = [];
+  public setViewModeCalls: ViewMode[] = [];
+  public snapWindowCalls: SnapPreset[] = [];
+  public setSidebarDockCalls: SidebarDock[] = [];
+  public setClickThroughCalls: boolean[] = [];
+  public setContentProtectedCalls: boolean[] = [];
   public startCalls: Array<StartSessionOptions | undefined> = [];
   public stopCalls = 0;
   public dragCalls = 0;
   public startError: string | null = null;
+  public clickThrough = false;
 
   private status: SessionStatusPayload = {
     state: "idle",
@@ -34,6 +58,7 @@ export class FakeBackendBridge implements BackendBridge {
     (payload: TranscriptUpdatePayload) => void
   >();
   private statusHandlers = new Set<(payload: SessionStatusPayload) => void>();
+  private clickThroughHandlers = new Set<(locked: boolean) => void>();
 
   async listAudioSources(): Promise<AudioSourceInfo[]> {
     this.listAudioSourcesCalls += 1;
@@ -41,26 +66,61 @@ export class FakeBackendBridge implements BackendBridge {
   }
 
   async getSettings(): Promise<AppSettings> {
-    return {
-      ...this.settings,
-      contextWords: [...this.settings.contextWords],
-    };
+    return cloneSettings(this.settings);
   }
 
   async updateSettings(settings: AppSettings): Promise<AppSettings> {
-    const saved: AppSettings = {
-      ...settings,
-      contextWords: [...settings.contextWords],
-    };
+    const saved = cloneSettings(settings);
     this.settings = saved;
-    this.updateSettingsCalls.push({
-      ...saved,
-      contextWords: [...saved.contextWords],
+    this.updateSettingsCalls.push(cloneSettings(saved));
+    return cloneSettings(saved);
+  }
+
+  async setViewMode(viewMode: ViewMode): Promise<AppSettings> {
+    this.setViewModeCalls.push(viewMode);
+    this.settings = cloneSettings({ ...this.settings, viewMode });
+    return cloneSettings(this.settings);
+  }
+
+  async snapWindow(preset: SnapPreset): Promise<AppSettings> {
+    this.snapWindowCalls.push(preset);
+    this.settings = cloneSettings({
+      ...this.settings,
+      snapPreset: preset,
+      viewMode: "compactBar",
     });
-    return {
-      ...saved,
-      contextWords: [...saved.contextWords],
+    return cloneSettings(this.settings);
+  }
+
+  async setSidebarDock(dock: SidebarDock): Promise<AppSettings> {
+    this.setSidebarDockCalls.push(dock);
+    this.settings = cloneSettings({ ...this.settings, sidebarDock: dock });
+    return cloneSettings(this.settings);
+  }
+
+  async setClickThrough(locked: boolean): Promise<boolean> {
+    this.setClickThroughCalls.push(locked);
+    this.clickThrough = locked;
+    this.emitClickThroughChanged(locked);
+    return locked;
+  }
+
+  async onClickThroughChanged(
+    handler: (locked: boolean) => void
+  ): Promise<UnlistenFn> {
+    this.clickThroughHandlers.add(handler);
+    return () => {
+      this.clickThroughHandlers.delete(handler);
     };
+  }
+
+  async setContentProtected(enabled: boolean): Promise<AppSettings> {
+    this.setContentProtectedCalls.push(enabled);
+    this.settings = cloneSettings({
+      ...this.settings,
+      hideFromScreenShare: enabled,
+    });
+    return cloneSettings(this.settings);
   }
 
   async getSessionStatus(): Promise<SessionStatusPayload> {
@@ -126,6 +186,13 @@ export class FakeBackendBridge implements BackendBridge {
     this.status = { ...payload };
     for (const handler of this.statusHandlers) {
       handler({ ...payload });
+    }
+  }
+
+  emitClickThroughChanged(locked: boolean): void {
+    this.clickThrough = locked;
+    for (const handler of this.clickThroughHandlers) {
+      handler(locked);
     }
   }
 }
