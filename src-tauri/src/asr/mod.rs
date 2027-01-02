@@ -422,7 +422,7 @@ impl ActiveSession {
 enum ActiveSlot {
     Idle,
     Starting,
-    Running(ActiveSession),
+    Running(Box<ActiveSession>),
 }
 
 struct StartingGuard<'a> {
@@ -432,7 +432,7 @@ struct StartingGuard<'a> {
 
 impl<'a> StartingGuard<'a> {
     fn commit(mut self, session: ActiveSession) {
-        *self.active.lock().unwrap() = ActiveSlot::Running(session);
+        *self.active.lock().unwrap() = ActiveSlot::Running(Box::new(session));
         self.committed = true;
     }
 }
@@ -579,28 +579,29 @@ impl SessionController {
         )?;
 
         let mut recorder = None;
-        if context.record_audio && channel.audio_error.is_none() {
-            if let Some(dir) = temp_audio_dir {
-                let file_name = channel.temp_file_name();
-                let path = channel
-                    .audio_file_path
-                    .get_or_insert_with(|| dir.join(file_name))
-                    .clone();
-                match F32FileWriter::open_append(&path) {
-                    Ok(writer) => {
-                        let target_offset_samples =
-                            (offset_secs.max(0.0) * ARCHIVE_SAMPLE_RATE as f32).round() as u64;
-                        let pending_silence_samples =
-                            target_offset_samples.saturating_sub(channel.written_samples);
-                        recorder = Some(ChannelAudioRecorder {
-                            writer,
-                            written_samples: channel.written_samples,
-                            pending_silence_samples,
-                        });
-                    }
-                    Err(err) => {
-                        channel.audio_error = Some(err);
-                    }
+        if context.record_audio
+            && channel.audio_error.is_none()
+            && let Some(dir) = temp_audio_dir
+        {
+            let file_name = channel.temp_file_name();
+            let path = channel
+                .audio_file_path
+                .get_or_insert_with(|| dir.join(file_name))
+                .clone();
+            match F32FileWriter::open_append(&path) {
+                Ok(writer) => {
+                    let target_offset_samples =
+                        (offset_secs.max(0.0) * ARCHIVE_SAMPLE_RATE as f32).round() as u64;
+                    let pending_silence_samples =
+                        target_offset_samples.saturating_sub(channel.written_samples);
+                    recorder = Some(ChannelAudioRecorder {
+                        writer,
+                        written_samples: channel.written_samples,
+                        pending_silence_samples,
+                    });
+                }
+                Err(err) => {
+                    channel.audio_error = Some(err);
                 }
             }
         }
@@ -765,7 +766,7 @@ impl SessionController {
                 }
                 ActiveSlot::Running(existing) => {
                     if self.status.lock().unwrap().state == SessionState::Error {
-                        Some(existing)
+                        Some(*existing)
                     } else {
                         *active_guard = ActiveSlot::Running(existing);
                         return Ok(self.status());
@@ -919,7 +920,7 @@ impl SessionController {
                 return self.status();
             }
             match std::mem::replace(&mut *active_guard, ActiveSlot::Starting) {
-                ActiveSlot::Running(session) => session,
+                ActiveSlot::Running(session) => *session,
                 other => {
                     *active_guard = other;
                     return self.status();
@@ -962,7 +963,7 @@ impl SessionController {
             ..session.status(state)
         };
         let on_status = Arc::clone(&session.context.on_status);
-        *self.active.lock().unwrap() = ActiveSlot::Running(session);
+        *self.active.lock().unwrap() = ActiveSlot::Running(Box::new(session));
         self.publish_status(status, &on_status)
     }
 
@@ -993,7 +994,7 @@ impl SessionController {
         let session = {
             let mut active_guard = self.active.lock().unwrap();
             match std::mem::replace(&mut *active_guard, ActiveSlot::Idle) {
-                ActiveSlot::Running(session) => session,
+                ActiveSlot::Running(session) => *session,
                 other => {
                     *active_guard = other;
                     return Ok(self.status());
