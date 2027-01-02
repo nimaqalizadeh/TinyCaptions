@@ -1,10 +1,13 @@
 use crate::transcript::{sort_turns_chronologically, TranscriptTurn};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const ARCHIVE_SAMPLE_RATE: u32 = 16_000;
+const AUDIO_BLOCK_SAMPLES: usize = 4_096;
+const FILE_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +16,142 @@ pub struct SessionArchiveInfo {
     pub markdown_path: String,
     pub json_path: String,
     pub audio_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveOutcome {
+    pub info: SessionArchiveInfo,
+    pub audio_error: Option<String>,
+}
+
+/// A readable 16 kHz mono 32-bit float PCM recording for one channel.
+pub trait PcmSampleReader {
+    /// Reads up to `buf.len()` samples into `buf`, returning the number of samples read.
+    /// Returning `Ok(0)` indicates end-of-stream.
+    fn read_samples(&mut self, buf: &mut [f32]) -> Result<usize, String>;
+}
+
+/// In-memory slice reader implementing [`PcmSampleReader`].
+pub struct SlicePcmReader<'a> {
+    samples: &'a [f32],
+    pos: usize,
+}
+
+impl<'a> SlicePcmReader<'a> {
+    pub fn new(samples: &'a [f32]) -> Self {
+        Self { samples, pos: 0 }
+    }
+}
+
+impl PcmSampleReader for SlicePcmReader<'_> {
+    fn read_samples(&mut self, buf: &mut [f32]) -> Result<usize, String> {
+        let remaining = &self.samples[self.pos..];
+        let count = remaining.len().min(buf.len());
+        buf[..count].copy_from_slice(&remaining[..count]);
+        self.pos += count;
+        Ok(count)
+    }
+}
+
+/// Buffered writer that appends 32-bit little-endian float PCM samples to a temporary file.
+pub struct F32FileWriter {
+    writer: BufWriter<File>,
+}
+
+impl F32FileWriter {
+    pub fn open_append(path: &Path) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| {
+                format!(
+                    "Failed to open temporary Session audio file {}: {e}",
+                    path.display()
+                )
+            })?;
+        Ok(Self {
+            writer: BufWriter::with_capacity(FILE_BUFFER_BYTES, file),
+        })
+    }
+
+    pub fn write_samples(&mut self, samples: &[f32]) -> Result<(), String> {
+        let mut bytes = [0u8; AUDIO_BLOCK_SAMPLES * 4];
+        for chunk in samples.chunks(AUDIO_BLOCK_SAMPLES) {
+            for (i, &sample) in chunk.iter().enumerate() {
+                bytes[i * 4..(i + 1) * 4].copy_from_slice(&sample.to_le_bytes());
+            }
+            self.writer
+                .write_all(&bytes[..chunk.len() * 4])
+                .map_err(|e| format!("Failed to write temporary Session audio: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn write_silence(&mut self, mut sample_count: u64) -> Result<(), String> {
+        let zeros = [0u8; AUDIO_BLOCK_SAMPLES * 4];
+        while sample_count > 0 {
+            let batch = (sample_count as usize).min(AUDIO_BLOCK_SAMPLES);
+            self.writer
+                .write_all(&zeros[..batch * 4])
+                .map_err(|e| format!("Failed to write silence to temporary Session audio: {e}"))?;
+            sample_count -= batch as u64;
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        self.writer
+            .flush()
+            .map_err(|e| format!("Failed to flush temporary Session audio: {e}"))
+    }
+}
+
+/// Buffered reader that streams 32-bit little-endian float PCM samples from a temporary file.
+pub struct F32FileReader {
+    reader: BufReader<File>,
+    byte_buf: Vec<u8>,
+}
+
+impl F32FileReader {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| {
+            format!(
+                "Failed to open temporary Session audio file {}: {e}",
+                path.display()
+            )
+        })?;
+        Ok(Self {
+            reader: BufReader::with_capacity(FILE_BUFFER_BYTES, file),
+            byte_buf: vec![0u8; AUDIO_BLOCK_SAMPLES * 4],
+        })
+    }
+}
+
+impl PcmSampleReader for F32FileReader {
+    fn read_samples(&mut self, buf: &mut [f32]) -> Result<usize, String> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let max_samples = buf.len().min(AUDIO_BLOCK_SAMPLES);
+        let target_bytes = max_samples * 4;
+        let mut filled = 0usize;
+        while filled < target_bytes {
+            match self.reader.read(&mut self.byte_buf[filled..target_bytes]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => {
+                    return Err(format!("Failed to read temporary Session audio: {e}"));
+                }
+            }
+        }
+        let samples_read = filled / 4;
+        for (i, sample) in buf.iter_mut().take(samples_read).enumerate() {
+            let chunk: [u8; 4] = self.byte_buf[i * 4..(i + 1) * 4].try_into().unwrap();
+            *sample = f32::from_le_bytes(chunk);
+        }
+        Ok(samples_read)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,8 +175,8 @@ pub struct ArchiveInput<'a> {
     pub local_source: Option<&'a str>,
     pub turns: &'a [TranscriptTurn],
     pub save_audio_wav: bool,
-    pub remote_pcm_16k: &'a [f32],
-    pub local_pcm_16k: &'a [f32],
+    pub remote_audio: Option<&'a mut dyn PcmSampleReader>,
+    pub local_audio: Option<&'a mut dyn PcmSampleReader>,
 }
 
 fn format_timestamp_mmss(seconds: f32) -> String {
@@ -90,36 +229,99 @@ pub fn soft_clip(sample: f32) -> f32 {
     }
 }
 
-pub fn mix_mono_16k(remote: &[f32], local: &[f32]) -> Vec<f32> {
-    let len = remote.len().max(local.len());
-    let mut mixed = Vec::with_capacity(len);
-    for i in 0..len {
-        let r = remote.get(i).copied().unwrap_or(0.0);
-        let l = local.get(i).copied().unwrap_or(0.0);
-        mixed.push(soft_clip(r + l));
+fn read_block_full(
+    reader: &mut dyn PcmSampleReader,
+    buf: &mut [f32],
+) -> Result<usize, String> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read_samples(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
     }
-    mixed
+    Ok(filled)
 }
 
-fn write_wav_16k_mono(path: &Path, samples: &[f32]) -> Result<(), String> {
+fn write_wav_16k_mono_streaming(
+    path: &Path,
+    mut remote: Option<&mut dyn PcmSampleReader>,
+    mut local: Option<&mut dyn PcmSampleReader>,
+) -> Result<bool, String> {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: ARCHIVE_SAMPLE_RATE,
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec)
-        .map_err(|e| format!("Failed to create audio.wav: {e}"))?;
-    for &sample in samples {
-        let s16 = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-        writer
-            .write_sample(s16)
-            .map_err(|e| format!("Failed to write audio.wav sample: {e}"))?;
+
+    let mut remote_buf = vec![0.0f32; AUDIO_BLOCK_SAMPLES];
+    let mut local_buf = vec![0.0f32; AUDIO_BLOCK_SAMPLES];
+    let mut writer: Option<hound::WavWriter<BufWriter<File>>> = None;
+
+    let result = (|| -> Result<bool, String> {
+        loop {
+            let r_len = match remote.as_deref_mut() {
+                Some(r) => {
+                    let n = read_block_full(r, &mut remote_buf)?;
+                    if n < AUDIO_BLOCK_SAMPLES {
+                        remote = None;
+                    }
+                    n
+                }
+                None => 0,
+            };
+            let l_len = match local.as_deref_mut() {
+                Some(l) => {
+                    let n = read_block_full(l, &mut local_buf)?;
+                    if n < AUDIO_BLOCK_SAMPLES {
+                        local = None;
+                    }
+                    n
+                }
+                None => 0,
+            };
+
+            let count = r_len.max(l_len);
+            if count == 0 {
+                break;
+            }
+
+            let wav = match writer.as_mut() {
+                Some(w) => w,
+                None => {
+                    let created = hound::WavWriter::create(path, spec)
+                        .map_err(|e| format!("Failed to create audio.wav: {e}"))?;
+                    writer.insert(created)
+                }
+            };
+
+            for i in 0..count {
+                let r = if i < r_len { remote_buf[i] } else { 0.0 };
+                let l = if i < l_len { local_buf[i] } else { 0.0 };
+                let mixed = soft_clip(r + l);
+                let s16 = (mixed.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                wav.write_sample(s16)
+                    .map_err(|e| format!("Failed to write audio.wav sample: {e}"))?;
+            }
+        }
+
+        if let Some(wav) = writer.take() {
+            wav.finalize()
+                .map_err(|e| format!("Failed to finalize audio.wav: {e}"))?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })();
+
+    if result.is_err() {
+        drop(writer);
+        let _ = fs::remove_file(path);
     }
-    writer
-        .finalize()
-        .map_err(|e| format!("Failed to finalize audio.wav: {e}"))?;
-    Ok(())
+
+    result
 }
 
 fn create_unique_session_dir(root: &Path, started_at: DateTime<Local>) -> Result<PathBuf, String> {
@@ -147,7 +349,9 @@ fn create_unique_session_dir(root: &Path, started_at: DateTime<Local>) -> Result
     Ok(candidate)
 }
 
-pub fn write_session_archive(input: ArchiveInput<'_>) -> Result<Option<SessionArchiveInfo>, String> {
+pub fn write_session_archive(
+    mut input: ArchiveInput<'_>,
+) -> Result<Option<ArchiveOutcome>, String> {
     // Skip creating cluttering empty archives when no speech was captured.
     if input.turns.is_empty() {
         return Ok(None);
@@ -160,15 +364,20 @@ pub fn write_session_archive(input: ArchiveInput<'_>) -> Result<Option<SessionAr
     fs::write(&markdown_path, markdown)
         .map_err(|e| format!("Failed to write transcript.md: {e}"))?;
 
-    let has_audio = !input.remote_pcm_16k.is_empty() || !input.local_pcm_16k.is_empty();
-    let audio_path = if input.save_audio_wav && has_audio {
+    let mut audio_path = None;
+    let mut audio_error = None;
+    if input.save_audio_wav && (input.remote_audio.is_some() || input.local_audio.is_some()) {
         let wav_path = session_dir.join("audio.wav");
-        let mixed = mix_mono_16k(input.remote_pcm_16k, input.local_pcm_16k);
-        write_wav_16k_mono(&wav_path, &mixed)?;
-        Some(wav_path)
-    } else {
-        None
-    };
+        match write_wav_16k_mono_streaming(
+            &wav_path,
+            input.remote_audio.take(),
+            input.local_audio.take(),
+        ) {
+            Ok(true) => audio_path = Some(wav_path),
+            Ok(false) => {}
+            Err(err) => audio_error = Some(err),
+        }
+    }
 
     let mut sorted_turns = input.turns.to_vec();
     sort_turns_chronologically(&mut sorted_turns);
@@ -189,10 +398,13 @@ pub fn write_session_archive(input: ArchiveInput<'_>) -> Result<Option<SessionAr
     fs::write(&json_path, json_string)
         .map_err(|e| format!("Failed to write transcript.json: {e}"))?;
 
-    Ok(Some(SessionArchiveInfo {
-        directory: session_dir.to_string_lossy().into_owned(),
-        markdown_path: markdown_path.to_string_lossy().into_owned(),
-        json_path: json_path.to_string_lossy().into_owned(),
-        audio_path: audio_path.map(|p| p.to_string_lossy().into_owned()),
+    Ok(Some(ArchiveOutcome {
+        info: SessionArchiveInfo {
+            directory: session_dir.to_string_lossy().into_owned(),
+            markdown_path: markdown_path.to_string_lossy().into_owned(),
+            json_path: json_path.to_string_lossy().into_owned(),
+            audio_path: audio_path.map(|p| p.to_string_lossy().into_owned()),
+        },
+        audio_error,
     }))
 }
