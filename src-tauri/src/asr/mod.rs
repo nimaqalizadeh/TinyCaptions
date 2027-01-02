@@ -62,11 +62,24 @@ pub struct SessionStatusPayload {
     pub last_archive: Option<SessionArchiveInfo>,
 }
 
+pub fn asr_threads_for_cores(cores: usize) -> usize {
+    (cores / 4).clamp(2, 4)
+}
+
 pub fn recommended_asr_threads() -> usize {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-    (cores / 2).clamp(2, 6)
+    asr_threads_for_cores(cores)
+}
+
+fn session_options() -> Options {
+    Options {
+        clock: None,
+        decode_rtf: 0.1,
+        beam: DEFAULT_BEAM,
+        low_cpu: true,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -440,13 +453,7 @@ impl SessionController {
         let worker_join = thread::Builder::new()
             .name(format!("tinyasr-{}", speaker.label().to_lowercase()))
             .spawn(move || {
-                let opts = Options {
-                    clock: None,
-                    decode_rtf: 0.1,
-                    beam: DEFAULT_BEAM,
-                    low_cpu: false,
-                };
-                let mut session = match Session::new(&models, LANGUAGE_EN, opts) {
+                let mut session = match Session::new(&models, LANGUAGE_EN, session_options()) {
                     Ok(s) => s,
                     Err(e) => {
                         let _ = init_tx.send(Err(format!(
@@ -823,5 +830,37 @@ impl SessionController {
             },
             &on_status,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asr_threads_uses_quarter_of_logical_cores_clamped_to_two_through_four() {
+        assert_eq!(asr_threads_for_cores(1), 2);
+        assert_eq!(asr_threads_for_cores(4), 2);
+        assert_eq!(asr_threads_for_cores(8), 2);
+        assert_eq!(asr_threads_for_cores(12), 3);
+        assert_eq!(asr_threads_for_cores(16), 4);
+        assert_eq!(asr_threads_for_cores(24), 4);
+        assert_eq!(asr_threads_for_cores(64), 4);
+
+        let host_threads = recommended_asr_threads();
+        assert!(
+            (2..=4).contains(&host_threads),
+            "recommended_asr_threads() must stay within 2..=4, got {host_threads}"
+        );
+    }
+
+    #[test]
+    fn session_options_enables_power_saving_with_default_beam() {
+        let opts = session_options();
+        assert!(opts.low_cpu, "TinyASR power-saving mode must be enabled");
+        assert_eq!(
+            opts.beam, DEFAULT_BEAM,
+            "TinyASR must keep the default beam width"
+        );
     }
 }
