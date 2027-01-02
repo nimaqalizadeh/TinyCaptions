@@ -256,6 +256,7 @@ struct SessionTempDir {
 
 impl SessionTempDir {
     fn create(root: &Path, active_registry: Arc<Mutex<Option<PathBuf>>>) -> Result<Self, String> {
+        let mut active = active_registry.lock().unwrap();
         fs::create_dir_all(root).map_err(|e| {
             format!(
                 "Failed to prepare temporary Session audio directory {}: {e}",
@@ -275,7 +276,8 @@ impl SessionTempDir {
                 path.display()
             )
         })?;
-        *active_registry.lock().unwrap() = Some(path.clone());
+        *active = Some(path.clone());
+        drop(active);
         Ok(Self {
             path,
             active_registry,
@@ -285,6 +287,41 @@ impl SessionTempDir {
     fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn parse_session_dir_pid(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("session-")?;
+    let pid_str = rest.split('-').next()?;
+    pid_str.parse::<u32>().ok()
+}
+
+#[cfg(unix)]
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    match std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+    {
+        Ok(output) => {
+            if output.status.success() {
+                true
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                stderr.to_ascii_lowercase().contains("operation not permitted")
+            }
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_process_alive(_pid: u32) -> bool {
+    false
 }
 
 impl Drop for SessionTempDir {
@@ -355,6 +392,39 @@ impl Channel {
             self.written_samples = outcome.written_samples;
             if let Some(err) = outcome.audio_error {
                 self.audio_error.get_or_insert(err);
+            }
+        }
+    }
+
+    fn open_audio_recorder(
+        &mut self,
+        temp_audio_dir: Option<&Path>,
+        offset_secs: f32,
+    ) -> Option<ChannelAudioRecorder> {
+        if self.audio_error.is_some() {
+            return None;
+        }
+        let dir = temp_audio_dir?;
+        let file_name = self.temp_file_name();
+        let path = self
+            .audio_file_path
+            .get_or_insert_with(|| dir.join(file_name))
+            .clone();
+        match F32FileWriter::open_append(&path) {
+            Ok(writer) => {
+                let target_offset_samples =
+                    (offset_secs.max(0.0) * ARCHIVE_SAMPLE_RATE as f32).round() as u64;
+                let pending_silence_samples =
+                    target_offset_samples.saturating_sub(self.written_samples);
+                Some(ChannelAudioRecorder {
+                    writer,
+                    written_samples: self.written_samples,
+                    pending_silence_samples,
+                })
+            }
+            Err(err) => {
+                self.audio_error = Some(err);
+                None
             }
         }
     }
@@ -487,15 +557,23 @@ impl SessionController {
     }
 
     /// Removes stale crash-leftover temporary Session audio files from the
-    /// app-owned temporary directory without touching any active Session.
+    /// app-owned temporary directory without touching any active Session or
+    /// any temporary folder owned by another currently live process.
     pub fn cleanup_stale_temp_audio(&self) {
-        let active_dir = self.active_temp_dir.lock().unwrap().clone();
+        let active_guard = self.active_temp_dir.lock().unwrap();
         let Ok(entries) = fs::read_dir(&self.temp_audio_dir) else {
             return;
         };
+        let current_pid = std::process::id();
         for entry in entries.flatten() {
             let path = entry.path();
-            if active_dir.as_deref() == Some(path.as_path()) {
+            if active_guard.as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            if let Some(pid) = parse_session_dir_pid(&path)
+                && pid != current_pid
+                && is_process_alive(pid)
+            {
                 continue;
             }
             if path.is_dir() {
@@ -576,33 +654,11 @@ impl SessionController {
             }),
         )?;
 
-        let mut recorder = None;
-        if context.record_audio
-            && channel.audio_error.is_none()
-            && let Some(dir) = temp_audio_dir
-        {
-            let file_name = channel.temp_file_name();
-            let path = channel
-                .audio_file_path
-                .get_or_insert_with(|| dir.join(file_name))
-                .clone();
-            match F32FileWriter::open_append(&path) {
-                Ok(writer) => {
-                    let target_offset_samples =
-                        (offset_secs.max(0.0) * ARCHIVE_SAMPLE_RATE as f32).round() as u64;
-                    let pending_silence_samples =
-                        target_offset_samples.saturating_sub(channel.written_samples);
-                    recorder = Some(ChannelAudioRecorder {
-                        writer,
-                        written_samples: channel.written_samples,
-                        pending_silence_samples,
-                    });
-                }
-                Err(err) => {
-                    channel.audio_error = Some(err);
-                }
-            }
-        }
+        let mut recorder = if context.record_audio {
+            channel.open_audio_recorder(temp_audio_dir, offset_secs)
+        } else {
+            None
+        };
 
         let origin = self
             .transcript
@@ -1042,7 +1098,10 @@ impl SessionController {
             Some(root) => {
                 let mut remote_reader = None;
                 let mut local_reader = None;
-                if session.context.record_audio && recorded_audio_error.is_none() {
+                if !turns.is_empty()
+                    && session.context.record_audio
+                    && recorded_audio_error.is_none()
+                {
                     match session.remote.open_audio_reader() {
                         Ok(r) => remote_reader = r,
                         Err(err) => recorded_audio_error = Some(err),

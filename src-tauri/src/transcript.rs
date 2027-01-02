@@ -158,14 +158,6 @@ impl TranscriptState {
         }
     }
 
-    pub fn session_id(&self) -> u64 {
-        self.session_id
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     pub fn open_channel(&self, speaker: Speaker, offset_secs: f32) -> ChannelOrigin {
         ChannelOrigin {
             speaker,
