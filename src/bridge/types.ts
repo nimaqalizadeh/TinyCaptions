@@ -95,36 +95,43 @@ export interface SessionStatusPayload {
   lastArchive?: SessionArchiveInfo | null;
 }
 
-export interface TranscriptWord {
-  text: string;
-  start: number;
-  end: number;
-  join: boolean;
-}
-
 export interface TranscriptTurn {
   id: number;
   speaker: Speaker;
   text: string;
   start: number;
   end: number;
-  words: TranscriptWord[];
 }
 
 export interface TranscriptUpdatePayload {
+  sessionId: number;
+  revision: number;
+  removedTurnIds: number[];
+  addedTurns: TranscriptTurn[];
   othersLive: string;
   youLive: string;
   othersPartial: string;
   youPartial: string;
-  turns: TranscriptTurn[];
 }
 
-export const EMPTY_TRANSCRIPT: TranscriptUpdatePayload = {
+export interface TranscriptSnapshotPayload {
+  sessionId: number;
+  revision: number;
+  turns: TranscriptTurn[];
+  othersLive: string;
+  youLive: string;
+  othersPartial: string;
+  youPartial: string;
+}
+
+export const EMPTY_TRANSCRIPT: TranscriptSnapshotPayload = {
+  sessionId: 0,
+  revision: 0,
+  turns: [],
   othersLive: "",
   youLive: "",
   othersPartial: "",
   youPartial: "",
-  turns: [],
 };
 
 export interface AudioLevelPayload {

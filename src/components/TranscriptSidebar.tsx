@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { TranscriptTurn } from "../bridge/types";
-import { formatTimestamp, sortTurns } from "../utils/formatTranscript";
+import { formatTimestamp } from "../utils/formatTranscript";
 
 export interface TranscriptSidebarProps {
   turns: TranscriptTurn[];
@@ -19,17 +19,15 @@ export function TranscriptSidebar({
 }: TranscriptSidebarProps) {
   const logRef = useRef<HTMLDivElement | null>(null);
 
-  const sortedTurns = sortTurns(turns);
-
   useEffect(() => {
     const el = logRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [sortedTurns.length, othersPartial, youPartial]);
+  }, [turns.length, othersPartial, youPartial]);
 
   const hasContent =
-    sortedTurns.length > 0 || Boolean(othersPartial) || Boolean(youPartial);
+    turns.length > 0 || Boolean(othersPartial) || Boolean(youPartial);
 
   return (
     <div
@@ -45,7 +43,7 @@ export function TranscriptSidebar({
         </p>
       ) : null}
 
-      {sortedTurns.map((turn) => (
+      {turns.map((turn) => (
         <article
           key={turn.id}
           data-turn-id={turn.id}

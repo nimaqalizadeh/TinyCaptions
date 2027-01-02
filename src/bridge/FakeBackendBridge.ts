@@ -9,6 +9,7 @@ import {
   type SessionArchiveInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
+  type TranscriptSnapshotPayload,
   type TranscriptUpdatePayload,
   type UnlistenFn,
   type ViewMode,
@@ -58,6 +59,13 @@ export class FakeBackendBridge implements BackendBridge {
   public updateShortcutsError: string | null = null;
   public clickThrough = false;
   public overlayVisible = true;
+  public getTranscriptSnapshotCalls = 0;
+  public transcriptSnapshot: TranscriptSnapshotPayload = {
+    ...EMPTY_TRANSCRIPT,
+    turns: [],
+  };
+
+  private nextSessionId = 0;
 
   private status: SessionStatusPayload = {
     state: "idle",
@@ -201,12 +209,43 @@ export class FakeBackendBridge implements BackendBridge {
     return { ...this.status };
   }
 
+  async getTranscriptSnapshot(): Promise<TranscriptSnapshotPayload> {
+    this.getTranscriptSnapshotCalls += 1;
+    return {
+      ...this.transcriptSnapshot,
+      turns: this.transcriptSnapshot.turns.map((turn) => ({ ...turn })),
+    };
+  }
+
   async startSession(): Promise<SessionStatusPayload> {
     this.startCalls.push(cloneSettings(this.settings));
     if (this.startError) {
       throw new Error(this.startError);
     }
-    this.emitTranscriptUpdate(EMPTY_TRANSCRIPT);
+    this.nextSessionId = Math.max(
+      this.nextSessionId + 1,
+      this.transcriptSnapshot.sessionId + 1
+    );
+    const sessionId = this.nextSessionId;
+    this.transcriptSnapshot = {
+      sessionId,
+      revision: 0,
+      turns: [],
+      othersLive: "",
+      youLive: "",
+      othersPartial: "",
+      youPartial: "",
+    };
+    this.emitTranscriptUpdate({
+      sessionId,
+      revision: 0,
+      removedTurnIds: [],
+      addedTurns: [],
+      othersLive: "",
+      youLive: "",
+      othersPartial: "",
+      youPartial: "",
+    });
     this.status = {
       state: "listening",
       remoteSource: this.settings.remoteSource,

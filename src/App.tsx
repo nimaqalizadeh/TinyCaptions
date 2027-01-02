@@ -11,7 +11,7 @@ import {
   type AudioSourceInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
-  type TranscriptUpdatePayload,
+  type TranscriptSnapshotPayload,
   type UnlistenFn,
   type ViewMode,
 } from "./bridge/types";
@@ -29,7 +29,14 @@ import {
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { TranscriptSidebar } from "./components/TranscriptSidebar";
 import { errorMessage } from "./utils/errorMessage";
-import { formatTranscriptForCopy } from "./utils/formatTranscript";
+import {
+  formatTranscriptForCopy,
+  hasTranscriptContent,
+} from "./utils/formatTranscript";
+import {
+  applyTranscriptSnapshot,
+  applyTranscriptUpdate,
+} from "./utils/transcriptReducer";
 
 export interface AppProps {
   bridge: BackendBridge;
@@ -47,7 +54,8 @@ export function App({ bridge }: AppProps) {
     error: null,
   });
   const [transcript, setTranscript] =
-    useState<TranscriptUpdatePayload>(EMPTY_TRANSCRIPT);
+    useState<TranscriptSnapshotPayload>(EMPTY_TRANSCRIPT);
+  const transcriptRef = useRef<TranscriptSnapshotPayload>(EMPTY_TRANSCRIPT);
   const [audioLevel, setAudioLevel] = useState<AudioLevelPayload>({
     others: 0,
     you: 0,
@@ -108,13 +116,35 @@ export function App({ bridge }: AppProps) {
       })
     );
 
-    subscribe(
-      bridge.onTranscriptUpdate((update) => {
-        if (active) {
-          setTranscript(update);
+    let snapshotRequestSeq = 0;
+    const requestTranscriptSnapshot = () => {
+      const seq = ++snapshotRequestSeq;
+      void bridge.getTranscriptSnapshot().then((snapshot) => {
+        if (!active || seq !== snapshotRequestSeq) return;
+        const next = applyTranscriptSnapshot(transcriptRef.current, snapshot);
+        transcriptRef.current = next;
+        setTranscript(next);
+      });
+    };
+
+    void bridge
+      .onTranscriptUpdate((update) => {
+        if (!active) return;
+        const result = applyTranscriptUpdate(transcriptRef.current, update);
+        transcriptRef.current = result.state;
+        setTranscript(result.state);
+        if (result.needsSnapshot) {
+          requestTranscriptSnapshot();
         }
       })
-    );
+      .then((unlisten) => {
+        if (active) {
+          unlisteners.push(unlisten);
+          requestTranscriptSnapshot();
+        } else {
+          unlisten();
+        }
+      });
 
     subscribe(
       bridge.onSessionStatus((nextStatus) => {
@@ -265,8 +295,7 @@ export function App({ bridge }: AppProps) {
   const { othersLive, youLive, othersPartial, youPartial, turns } = transcript;
   const hasYouChannel = settings.localSourceEnabled || youLive.length > 0;
   const showYouSlot = hasYouChannel && settings.showYouInCompactBar;
-  const formattedTranscript = formatTranscriptForCopy(transcript);
-  const hasTranscript = formattedTranscript.length > 0;
+  const hasTranscript = hasTranscriptContent(transcript);
 
   useEffect(() => {
     if (othersTextRef.current) {
@@ -281,7 +310,8 @@ export function App({ bridge }: AppProps) {
   }, [youLive]);
 
   async function handleCopyTranscript() {
-    if (!hasTranscript) return;
+    const formattedTranscript = formatTranscriptForCopy(transcriptRef.current);
+    if (!formattedTranscript) return;
     try {
       await bridge.copyToClipboard(formattedTranscript);
       setCopied(true);

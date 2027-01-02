@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS, EMPTY_TRANSCRIPT } from "../bridge/types";
+import { DEFAULT_SETTINGS } from "../bridge/types";
 
 describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
   it("renders separate labeled Others and You live slots so You speech never overwrites Others", async () => {
@@ -26,26 +26,29 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
+        sessionId: 1,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [],
         othersLive: "Let's review the release checklist.",
         youLive: "",
-        turns: [],
+        othersPartial: "Let's review the release checklist.",
+        youPartial: "",
       });
     });
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Let's review the release checklist.",
-        youLive: "Sounds good, I am ready.",
-        turns: [
+        sessionId: 1,
+        revision: 2,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 1,
             speaker: "Others",
             text: "Let's review the release checklist.",
             start: 0.4,
             end: 2.1,
-            words: [],
           },
           {
             id: 2,
@@ -53,9 +56,12 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
             text: "Sounds good, I am ready.",
             start: 1.5,
             end: 2.8,
-            words: [],
           },
         ],
+        othersLive: "Let's review the release checklist.",
+        youLive: "Sounds good, I am ready.",
+        othersPartial: "",
+        youPartial: "",
       });
     });
 
@@ -91,10 +97,14 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
+        sessionId: 1,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [],
         othersLive: "Remote speaker is talking.",
         youLive: "Initial local remark.",
-        turns: [],
+        othersPartial: "Remote speaker is talking.",
+        youPartial: "Initial local remark.",
       });
     });
 
@@ -111,19 +121,22 @@ describe("Dual-channel Compact Bar live slots & Audio Source errors", () => {
     // Backend continues transcribing You while hidden in Compact Bar
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Remote speaker is talking.",
-        youLive: "Updated local remark while hidden.",
-        turns: [
+        sessionId: 1,
+        revision: 2,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 1,
             speaker: "You",
             text: "Updated local remark while hidden.",
             start: 3.0,
             end: 4.5,
-            words: [],
           },
         ],
+        othersLive: "Remote speaker is talking.",
+        youLive: "Updated local remark while hidden.",
+        othersPartial: "Remote speaker is talking.",
+        youPartial: "",
       });
     });
 

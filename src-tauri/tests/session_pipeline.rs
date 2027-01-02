@@ -114,16 +114,31 @@ fn resamples_48khz_stereo_and_transcribes_english_others_captions_end_to_end() {
     );
 
     // Starting a second Session reuses the shared Models instance and resets prior transcript
+    let second_updates: Arc<Mutex<Vec<TranscriptUpdatePayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let second_updates_cb = Arc::clone(&second_updates);
     controller
         .start_session(
             StartSessionRequest::default(),
-            Arc::new(|_| {}),
+            Arc::new(move |payload| {
+                second_updates_cb.lock().unwrap().push(payload);
+            }),
             Arc::new(|_| {}),
         )
         .expect("second session should start cleanly reusing shared Models");
+    let second_snap = controller.transcript_snapshot();
     assert!(
-        controller.transcript_snapshot().others_live.is_empty(),
+        second_snap.others_live.is_empty(),
         "new session should start with an empty transcript"
+    );
+    assert!(
+        second_snap.session_id > final_snapshot.session_id,
+        "new session must have a higher session_id"
+    );
+    assert_eq!(second_snap.revision, 0);
+    assert_eq!(second_updates.lock().unwrap()[0].revision, 0);
+    assert_eq!(
+        second_updates.lock().unwrap()[0].session_id,
+        second_snap.session_id
     );
     assert_eq!(
         controller.stop_session().expect("second stop should succeed").state,
