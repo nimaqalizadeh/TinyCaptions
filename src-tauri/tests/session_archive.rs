@@ -1,147 +1,18 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tinycaptions_lib::asr::{SessionController, SessionState, StartSessionRequest};
-use tinycaptions_lib::audio::{
-    AudioDeviceProvider, AudioSourceInfo, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE,
-};
+mod common;
 
-struct FakeCaptureHandle {
-    source_name: String,
-    callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(RawAudioChunk) + Send>>>>,
-}
-
-impl Drop for FakeCaptureHandle {
-    fn drop(&mut self) {
-        self.callbacks.lock().unwrap().remove(&self.source_name);
-    }
-}
-
-impl CaptureHandle for FakeCaptureHandle {}
-
-struct FakeAudioDeviceProvider {
-    sources: Vec<AudioSourceInfo>,
-    callbacks: Arc<Mutex<HashMap<String, Box<dyn FnMut(RawAudioChunk) + Send>>>>,
-}
-
-impl FakeAudioDeviceProvider {
-    fn new(sources: Vec<AudioSourceInfo>) -> Self {
-        Self {
-            sources,
-            callbacks: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    fn push_chunk(&self, source_name: &str, chunk: RawAudioChunk) {
-        let mut guard = self.callbacks.lock().unwrap();
-        if let Some(cb) = guard.get_mut(source_name) {
-            cb(chunk);
-        }
-    }
-}
-
-impl AudioDeviceProvider for FakeAudioDeviceProvider {
-    fn list_audio_sources(&self) -> Result<Vec<AudioSourceInfo>, String> {
-        Ok(self.sources.clone())
-    }
-
-    fn open_capture(
-        &self,
-        source_name: &str,
-        on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
-        _on_error: Box<dyn FnMut(String) + Send>,
-    ) -> Result<Box<dyn CaptureHandle>, String> {
-        if !self.sources.iter().any(|s| s.name == source_name) {
-            return Err(format!("Audio Source not found: {source_name}"));
-        }
-        self.callbacks
-            .lock()
-            .unwrap()
-            .insert(source_name.to_string(), on_audio);
-        Ok(Box::new(FakeCaptureHandle {
-            source_name: source_name.to_string(),
-            callbacks: Arc::clone(&self.callbacks),
-        }))
-    }
-}
-
-fn models_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("models")
-}
-
-fn temp_archive_root(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("tinycaptions-archive-{name}-{nanos}"))
-}
-
-fn load_fixture_mono_16k(wav_path: &Path) -> Vec<f32> {
-    let mut reader = hound::WavReader::open(wav_path).expect("fixture WAV should open");
-    reader
-        .samples::<i16>()
-        .map(|s| s.expect("sample should decode") as f32 / 32768.0)
-        .collect()
-}
-
-fn upsample_16k_mono_to_48k_stereo(mono_16k: &[f32]) -> Vec<f32> {
-    let mut stereo_48k = Vec::with_capacity(mono_16k.len() * 3 * 2);
-    for i in 0..mono_16k.len() {
-        let s0 = mono_16k[i];
-        let s1 = if i + 1 < mono_16k.len() {
-            mono_16k[i + 1]
-        } else {
-            s0
-        };
-        for step in 0..3 {
-            let t = step as f32 / 3.0;
-            let sample = s0 + (s1 - s0) * t;
-            stereo_48k.push(sample);
-            stereo_48k.push(sample);
-        }
-    }
-    stereo_48k
-}
-
-fn push_in_chunks(
-    provider: &FakeAudioDeviceProvider,
-    source_name: &str,
-    samples: &[f32],
-    sample_rate: u32,
-    channels: u16,
-) {
-    let frames_per_chunk = (sample_rate as usize / 20).max(1); // 50ms chunks
-    let samples_per_chunk = frames_per_chunk * channels as usize;
-    for chunk in samples.chunks(samples_per_chunk) {
-        provider.push_chunk(
-            source_name,
-            RawAudioChunk {
-                samples: chunk.to_vec(),
-                sample_rate,
-                channels,
-            },
-        );
-    }
-}
+use common::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tinycaptions_lib::archive::{write_session_archive, ArchiveInput};
+use tinycaptions_lib::asr::{SessionState, StartSessionRequest};
+use tinycaptions_lib::audio::DEFAULT_REMOTE_SOURCE;
+use tinycaptions_lib::transcript::TranscriptTurn;
 
 #[test]
 fn stop_session_auto_saves_markdown_json_and_mixed_mono_wav_archive() {
-    let archive_root = temp_archive_root("full");
-    let provider = Arc::new(FakeAudioDeviceProvider::new(vec![
-        AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        },
-        AudioSourceInfo {
-            name: "RODE NT-USB".into(),
-            is_default: true,
-        },
-    ]));
-    let controller = SessionController::new(provider.clone(), models_dir());
+    let archive_root = temp_path("full");
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false), ("RODE NT-USB", true)]);
+    let controller = controller(&provider);
 
     let start_status = controller
         .start_session(
@@ -160,19 +31,13 @@ fn stop_session_auto_saves_markdown_json_and_mixed_mono_wav_archive() {
     assert_eq!(start_status.state, SessionState::Listening);
     assert!(start_status.last_archive.is_none());
 
-    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("hello_en.wav");
-    let speech_16k = load_fixture_mono_16k(&fixture_path);
+    let speech_16k = hello_16k_mono();
 
     // Remote Source speaks first (48 kHz stereo) followed by trailing silence
     let mut remote_16k = speech_16k.clone();
     remote_16k.extend(vec![0.0f32; 16_000]);
-    let remote_48k_stereo = upsample_16k_mono_to_48k_stereo(&remote_16k);
-    push_in_chunks(
-        &provider,
-        DEFAULT_REMOTE_SOURCE,
+    let remote_48k_stereo = to_48k_stereo(&remote_16k);
+    provider.push_audio(DEFAULT_REMOTE_SOURCE,
         &remote_48k_stereo,
         48_000,
         2,
@@ -182,7 +47,7 @@ fn stop_session_auto_saves_markdown_json_and_mixed_mono_wav_archive() {
     let mut local_16k = vec![0.0f32; 24_000];
     local_16k.extend(&speech_16k);
     local_16k.extend(vec![0.0f32; 16_000]);
-    push_in_chunks(&provider, "RODE NT-USB", &local_16k, 16_000, 1);
+    provider.push_audio("RODE NT-USB", &local_16k, 16_000, 1);
 
     let stop_status = controller
         .stop_session()
@@ -295,12 +160,9 @@ fn stop_session_auto_saves_markdown_json_and_mixed_mono_wav_archive() {
 
 #[test]
 fn stop_session_skips_wav_when_save_audio_wav_disabled() {
-    let archive_root = temp_archive_root("no-wav");
-    let provider = Arc::new(FakeAudioDeviceProvider::new(vec![AudioSourceInfo {
-        name: DEFAULT_REMOTE_SOURCE.into(),
-        is_default: false,
-    }]));
-    let controller = SessionController::new(provider.clone(), models_dir());
+    let archive_root = temp_path("no-wav");
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = controller(&provider);
 
     controller
         .start_session(
@@ -317,13 +179,9 @@ fn stop_session_skips_wav_when_save_audio_wav_disabled() {
         )
         .expect("start_session should succeed");
 
-    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("hello_en.wav");
-    let mut remote_16k = load_fixture_mono_16k(&fixture_path);
+    let mut remote_16k = hello_16k_mono();
     remote_16k.extend(vec![0.0f32; 16_000]);
-    push_in_chunks(&provider, DEFAULT_REMOTE_SOURCE, &remote_16k, 16_000, 1);
+    provider.push_audio(DEFAULT_REMOTE_SOURCE, &remote_16k, 16_000, 1);
 
     let stop_status = controller
         .stop_session()
@@ -349,12 +207,9 @@ fn stop_session_skips_wav_when_save_audio_wav_disabled() {
 
 #[test]
 fn stop_session_skips_archive_when_zero_speech_captured() {
-    let archive_root = temp_archive_root("empty");
-    let provider = Arc::new(FakeAudioDeviceProvider::new(vec![AudioSourceInfo {
-        name: DEFAULT_REMOTE_SOURCE.into(),
-        is_default: false,
-    }]));
-    let controller = SessionController::new(provider.clone(), models_dir());
+    let archive_root = temp_path("empty");
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = controller(&provider);
 
     controller
         .start_session(
@@ -373,7 +228,7 @@ fn stop_session_skips_archive_when_zero_speech_captured() {
 
     // Push pure silence (typical loopback stream when nobody speaks)
     let silence = vec![0.0f32; 16_000];
-    push_in_chunks(&provider, DEFAULT_REMOTE_SOURCE, &silence, 16_000, 1);
+    provider.push_audio(DEFAULT_REMOTE_SOURCE, &silence, 16_000, 1);
 
     let stop_status = controller
         .stop_session()
@@ -392,14 +247,11 @@ fn stop_session_skips_archive_when_zero_speech_captured() {
 
 #[test]
 fn stop_session_reports_error_when_archive_directory_is_unwritable() {
-    let blocking_file = temp_archive_root("unwritable-file");
+    let blocking_file = temp_path("unwritable-file");
     std::fs::write(&blocking_file, b"not a directory").unwrap();
 
-    let provider = Arc::new(FakeAudioDeviceProvider::new(vec![AudioSourceInfo {
-        name: DEFAULT_REMOTE_SOURCE.into(),
-        is_default: false,
-    }]));
-    let controller = SessionController::new(provider.clone(), models_dir());
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = controller(&provider);
 
     controller
         .start_session(
@@ -416,13 +268,9 @@ fn stop_session_reports_error_when_archive_directory_is_unwritable() {
         )
         .expect("start_session should succeed");
 
-    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("hello_en.wav");
-    let mut remote_16k = load_fixture_mono_16k(&fixture_path);
+    let mut remote_16k = hello_16k_mono();
     remote_16k.extend(vec![0.0f32; 16_000]);
-    push_in_chunks(&provider, DEFAULT_REMOTE_SOURCE, &remote_16k, 16_000, 1);
+    provider.push_audio(DEFAULT_REMOTE_SOURCE, &remote_16k, 16_000, 1);
 
     let stop_status = controller
         .stop_session()
@@ -438,4 +286,86 @@ fn stop_session_reports_error_when_archive_directory_is_unwritable() {
     );
 
     let _ = std::fs::remove_file(&blocking_file);
+}
+
+fn start_archiving(
+    controller: &tinycaptions_lib::asr::SessionController,
+    archive_root: &std::path::Path,
+) {
+    controller
+        .start_session(
+            StartSessionRequest {
+                archive_dir: Some(archive_root.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )
+        .expect("session should start");
+}
+
+#[test]
+fn a_session_whose_remote_source_disconnects_is_still_archived() {
+    for restart in [false, true] {
+        let archive_root = temp_path("disconnect");
+        let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+        let controller = controller(&provider);
+        start_archiving(&controller, &archive_root);
+        provider.push_audio(DEFAULT_REMOTE_SOURCE, &hello_16k_mono(), 16_000, 1);
+        provider.emit_error(DEFAULT_REMOTE_SOURCE, "stream disconnected");
+
+        if restart {
+            start_archiving(&controller, &archive_root);
+            assert_eq!(controller.status().state, SessionState::Listening);
+            assert!(controller.transcript_snapshot().turns.is_empty());
+        } else {
+            let stopped = controller.stop_session().unwrap();
+            assert_eq!(stopped.state, SessionState::Error);
+            assert!(stopped.error.unwrap().contains("stream disconnected"));
+        }
+
+        let archive = controller.status().last_archive.expect("should be archived");
+        let markdown = std::fs::read_to_string(archive.markdown_path).unwrap();
+        assert!(markdown.to_lowercase().contains("meeting"), "{markdown}");
+        let _ = std::fs::remove_dir_all(&archive_root);
+    }
+}
+
+#[test]
+fn mixed_wav_contains_both_sources_and_markdown_matches_copy_transcript() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/transcript_format.json")).unwrap();
+    let turns: Vec<TranscriptTurn> = serde_json::from_value(fixture["turns"].clone()).unwrap();
+    let archive_root = temp_path("mix");
+    let now = chrono::Local::now();
+
+    let archive = write_session_archive(ArchiveInput {
+        archive_root: &archive_root,
+        started_at: now,
+        ended_at: now,
+        language: "en",
+        remote_source: None,
+        local_source: None,
+        turns: &turns,
+        save_audio_wav: true,
+        remote_pcm_16k: &[0.25, 0.25, 0.9],
+        local_pcm_16k: &[0.0, 0.25, 0.9, -0.5],
+    })
+    .unwrap()
+    .unwrap();
+
+    let markdown = std::fs::read_to_string(archive.markdown_path).unwrap();
+    let (_header, body) = markdown.split_once("---\n\n").unwrap();
+    assert_eq!(body.trim_end(), fixture["markdown"].as_str().unwrap());
+
+    let samples: Vec<f32> = hound::WavReader::open(archive.audio_path.unwrap())
+        .unwrap()
+        .samples::<i16>()
+        .map(|s| s.unwrap() as f32 / i16::MAX as f32)
+        .collect();
+    assert_eq!(samples.len(), 4);
+    for (got, want) in samples.iter().zip([0.25, 0.5, 1.0, -0.5]) {
+        assert!((got - want).abs() < 0.01, "got {samples:?}");
+    }
+    let _ = std::fs::remove_dir_all(&archive_root);
 }

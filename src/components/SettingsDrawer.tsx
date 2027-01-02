@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
+  DEFAULT_ARCHIVE_DIR,
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
   type AppSettings,
   type AudioSourceInfo,
   type ShortcutSettings,
 } from "../bridge/types";
+import { errorMessage } from "../utils/errorMessage";
 
 export const MAX_CONTEXT_WORDS = 64;
 
@@ -21,6 +23,33 @@ export function parseContextWords(raw: string): string[] {
   }
   return result;
 }
+
+const SHORTCUT_FIELDS: {
+  key: keyof ShortcutSettings;
+  id: string;
+  label: string;
+}[] = [
+  {
+    key: "toggleSession",
+    id: "shortcut-toggle-session",
+    label: "Start/Stop Session Shortcut",
+  },
+  {
+    key: "toggleOverlay",
+    id: "shortcut-toggle-overlay",
+    label: "Show/Hide Caption Overlay Shortcut",
+  },
+  {
+    key: "toggleMiniPill",
+    id: "shortcut-toggle-mini-pill",
+    label: "Toggle Mini Pill Shortcut",
+  },
+  {
+    key: "unlockClickThrough",
+    id: "shortcut-unlock-click-through",
+    label: "Unlock Click-Through Shortcut",
+  },
+];
 
 export interface SettingsDrawerProps {
   settings: AppSettings;
@@ -48,6 +77,7 @@ export function SettingsDrawer({
   const [contextText, setContextText] = useState(() =>
     settings.contextWords.join(", ")
   );
+  const [archiveDirDraft, setArchiveDirDraft] = useState(settings.archiveDir);
   const [shortcutDraft, setShortcutDraft] = useState<ShortcutSettings>(() => ({
     ...settings.shortcuts,
   }));
@@ -63,6 +93,10 @@ export function SettingsDrawer({
       setContextText(settings.contextWords.join(", "));
     }
   }, [settings.contextWords]);
+
+  useEffect(() => {
+    setArchiveDirDraft(settings.archiveDir);
+  }, [settings.archiveDir]);
 
   useEffect(() => {
     setShortcutDraft({ ...settings.shortcuts });
@@ -88,14 +122,22 @@ export function SettingsDrawer({
     });
   }
 
+  // Saved once editing ends, so a half-typed path is never used or trimmed.
+  function commitArchiveDir() {
+    const archiveDir = archiveDirDraft.trim() || DEFAULT_ARCHIVE_DIR;
+    setArchiveDirDraft(archiveDir);
+    if (archiveDir !== settings.archiveDir) {
+      onUpdateSettings({ ...settings, archiveDir });
+    }
+  }
+
   async function handleApplyShortcuts() {
     setSavingShortcuts(true);
     setShortcutError(null);
     try {
       await onUpdateShortcuts(shortcutDraft);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setShortcutError(message);
+      setShortcutError(errorMessage(err));
     } finally {
       setSavingShortcuts(false);
     }
@@ -299,13 +341,12 @@ export function SettingsDrawer({
             type="text"
             className="settings-input"
             placeholder="~/Documents/TinyCaptions"
-            value={settings.archiveDir}
-            onChange={(e) =>
-              onUpdateSettings({
-                ...settings,
-                archiveDir: e.target.value,
-              })
-            }
+            value={archiveDirDraft}
+            onChange={(e) => setArchiveDirDraft(e.target.value)}
+            onBlur={commitArchiveDir}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitArchiveDir();
+            }}
           />
           {onOpenArchiveDir ? (
             <button
@@ -359,89 +400,23 @@ export function SettingsDrawer({
         </div>
 
         <div className="settings-grid">
-          <div className="settings-field">
-            <label
-              htmlFor="shortcut-toggle-session"
-              className="settings-label"
-            >
-              Start/Stop Session Shortcut
-            </label>
-            <input
-              id="shortcut-toggle-session"
-              type="text"
-              className="settings-input"
-              value={shortcutDraft.toggleSession}
-              onChange={(e) =>
-                setShortcutDraft((prev) => ({
-                  ...prev,
-                  toggleSession: e.target.value,
-                }))
-              }
-            />
-          </div>
-
-          <div className="settings-field">
-            <label
-              htmlFor="shortcut-toggle-overlay"
-              className="settings-label"
-            >
-              Show/Hide Caption Overlay Shortcut
-            </label>
-            <input
-              id="shortcut-toggle-overlay"
-              type="text"
-              className="settings-input"
-              value={shortcutDraft.toggleOverlay}
-              onChange={(e) =>
-                setShortcutDraft((prev) => ({
-                  ...prev,
-                  toggleOverlay: e.target.value,
-                }))
-              }
-            />
-          </div>
-
-          <div className="settings-field">
-            <label
-              htmlFor="shortcut-toggle-mini-pill"
-              className="settings-label"
-            >
-              Toggle Mini Pill Shortcut
-            </label>
-            <input
-              id="shortcut-toggle-mini-pill"
-              type="text"
-              className="settings-input"
-              value={shortcutDraft.toggleMiniPill}
-              onChange={(e) =>
-                setShortcutDraft((prev) => ({
-                  ...prev,
-                  toggleMiniPill: e.target.value,
-                }))
-              }
-            />
-          </div>
-
-          <div className="settings-field">
-            <label
-              htmlFor="shortcut-unlock-click-through"
-              className="settings-label"
-            >
-              Unlock Click-Through Shortcut
-            </label>
-            <input
-              id="shortcut-unlock-click-through"
-              type="text"
-              className="settings-input"
-              value={shortcutDraft.unlockClickThrough}
-              onChange={(e) =>
-                setShortcutDraft((prev) => ({
-                  ...prev,
-                  unlockClickThrough: e.target.value,
-                }))
-              }
-            />
-          </div>
+          {SHORTCUT_FIELDS.map(({ key, id, label }) => (
+            <div key={key} className="settings-field">
+              <label htmlFor={id} className="settings-label">
+                {label}
+              </label>
+              <input
+                id={id}
+                type="text"
+                className="settings-input"
+                value={shortcutDraft[key]}
+                onChange={(e) => {
+                  const { value } = e.target;
+                  setShortcutDraft((prev) => ({ ...prev, [key]: value }));
+                }}
+              />
+            </div>
+          ))}
         </div>
 
         {shortcutError ? (

@@ -7,9 +7,6 @@ import type {
   AudioSourceInfo,
   SessionStatusPayload,
   ShortcutSettings,
-  SidebarDock,
-  SnapPreset,
-  StartSessionOptions,
   TranscriptUpdatePayload,
   UnlistenFn,
   ViewMode,
@@ -32,8 +29,7 @@ export interface BackendBridge {
     handler: (settings: AppSettings) => void
   ): Promise<UnlistenFn>;
   setViewMode(viewMode: ViewMode): Promise<AppSettings>;
-  snapWindow(preset: SnapPreset): Promise<AppSettings>;
-  setSidebarDock(dock: SidebarDock): Promise<AppSettings>;
+  toggleMiniPill(): Promise<AppSettings>;
   setClickThrough(locked: boolean): Promise<boolean>;
   onClickThroughChanged(
     handler: (locked: boolean) => void
@@ -45,7 +41,7 @@ export interface BackendBridge {
   onOpenSettingsRequested(handler: () => void): Promise<UnlistenFn>;
   setContentProtected(enabled: boolean): Promise<AppSettings>;
   getSessionStatus(): Promise<SessionStatusPayload>;
-  startSession(options?: StartSessionOptions): Promise<SessionStatusPayload>;
+  startSession(): Promise<SessionStatusPayload>;
   stopSession(): Promise<SessionStatusPayload>;
   onTranscriptUpdate(
     handler: (payload: TranscriptUpdatePayload) => void
@@ -90,12 +86,8 @@ export class TauriBackendBridge implements BackendBridge {
     return invoke<AppSettings>("set_view_mode", { viewMode });
   }
 
-  async snapWindow(preset: SnapPreset): Promise<AppSettings> {
-    return invoke<AppSettings>("snap_window", { preset });
-  }
-
-  async setSidebarDock(dock: SidebarDock): Promise<AppSettings> {
-    return invoke<AppSettings>("set_sidebar_dock", { dock });
+  async toggleMiniPill(): Promise<AppSettings> {
+    return invoke<AppSettings>("toggle_mini_pill");
   }
 
   async setClickThrough(locked: boolean): Promise<boolean> {
@@ -136,15 +128,8 @@ export class TauriBackendBridge implements BackendBridge {
     return invoke<SessionStatusPayload>("get_session_status");
   }
 
-  async startSession(
-    options?: StartSessionOptions
-  ): Promise<SessionStatusPayload> {
-    return invoke<SessionStatusPayload>("start_session", {
-      remoteSource: options?.remoteSource ?? null,
-      localSourceEnabled: options?.localSourceEnabled ?? null,
-      localSource: options?.localSource ?? null,
-      contextWords: options?.contextWords ?? null,
-    });
+  async startSession(): Promise<SessionStatusPayload> {
+    return invoke<SessionStatusPayload>("start_session");
   }
 
   async stopSession(): Promise<SessionStatusPayload> {

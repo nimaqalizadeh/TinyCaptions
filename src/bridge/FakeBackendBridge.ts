@@ -1,15 +1,14 @@
 import type { BackendBridge } from "./BackendBridge";
 import {
+  DEFAULT_ARCHIVE_DIR,
   DEFAULT_SETTINGS,
+  EMPTY_TRANSCRIPT,
   type AppSettings,
   type AudioLevelPayload,
   type AudioSourceInfo,
   type SessionArchiveInfo,
   type SessionStatusPayload,
   type ShortcutSettings,
-  type SidebarDock,
-  type SnapPreset,
-  type StartSessionOptions,
   type TranscriptUpdatePayload,
   type UnlistenFn,
   type ViewMode,
@@ -45,12 +44,12 @@ export class FakeBackendBridge implements BackendBridge {
   public updateSettingsCalls: AppSettings[] = [];
   public updateShortcutsCalls: ShortcutSettings[] = [];
   public setViewModeCalls: ViewMode[] = [];
-  public snapWindowCalls: SnapPreset[] = [];
-  public setSidebarDockCalls: SidebarDock[] = [];
+  public toggleMiniPillCalls = 0;
   public setClickThroughCalls: boolean[] = [];
   public setOverlayVisibleCalls: boolean[] = [];
   public setContentProtectedCalls: boolean[] = [];
-  public startCalls: Array<StartSessionOptions | undefined> = [];
+  /** The saved settings each Session started with, as the backend reads them. */
+  public startCalls: AppSettings[] = [];
   public stopCalls = 0;
   public dragCalls = 0;
   public copiedTexts: string[] = [];
@@ -67,6 +66,7 @@ export class FakeBackendBridge implements BackendBridge {
     error: null,
     lastArchive: null,
   };
+  private previousViewMode: ViewMode = "compactBar";
   private transcriptHandlers = new Set<
     (payload: TranscriptUpdatePayload) => void
   >();
@@ -87,7 +87,15 @@ export class FakeBackendBridge implements BackendBridge {
   }
 
   async updateSettings(settings: AppSettings): Promise<AppSettings> {
-    const saved = cloneSettings(settings);
+    // Mirrors the backend: trims the folder and keeps the fields it owns.
+    const saved = cloneSettings({
+      ...settings,
+      archiveDir: settings.archiveDir.trim() || DEFAULT_ARCHIVE_DIR,
+      viewMode: this.settings.viewMode,
+      viewModeBounds: this.settings.viewModeBounds,
+      hideFromScreenShare: this.settings.hideFromScreenShare,
+      shortcuts: this.settings.shortcuts,
+    });
     this.settings = saved;
     this.updateSettingsCalls.push(cloneSettings(saved));
     return cloneSettings(saved);
@@ -117,24 +125,28 @@ export class FakeBackendBridge implements BackendBridge {
 
   async setViewMode(viewMode: ViewMode): Promise<AppSettings> {
     this.setViewModeCalls.push(viewMode);
+    return this.applyViewMode(viewMode);
+  }
+
+  async toggleMiniPill(): Promise<AppSettings> {
+    this.toggleMiniPillCalls += 1;
+    return this.applyViewMode(
+      this.settings.viewMode === "miniPill" ? this.previousViewMode : "miniPill"
+    );
+  }
+
+  private applyViewMode(viewMode: ViewMode): AppSettings {
+    this.rememberViewMode(viewMode);
     this.settings = cloneSettings({ ...this.settings, viewMode });
     return cloneSettings(this.settings);
   }
 
-  async snapWindow(preset: SnapPreset): Promise<AppSettings> {
-    this.snapWindowCalls.push(preset);
-    this.settings = cloneSettings({
-      ...this.settings,
-      snapPreset: preset,
-      viewMode: "compactBar",
-    });
-    return cloneSettings(this.settings);
-  }
-
-  async setSidebarDock(dock: SidebarDock): Promise<AppSettings> {
-    this.setSidebarDockCalls.push(dock);
-    this.settings = cloneSettings({ ...this.settings, sidebarDock: dock });
-    return cloneSettings(this.settings);
+  private rememberViewMode(next: ViewMode): void {
+    if (next !== "miniPill") {
+      this.previousViewMode = next;
+    } else if (this.settings.viewMode !== "miniPill") {
+      this.previousViewMode = this.settings.viewMode;
+    }
   }
 
   async setClickThrough(locked: boolean): Promise<boolean> {
@@ -189,22 +201,18 @@ export class FakeBackendBridge implements BackendBridge {
     return { ...this.status };
   }
 
-  async startSession(
-    options?: StartSessionOptions
-  ): Promise<SessionStatusPayload> {
-    this.startCalls.push(options);
+  async startSession(): Promise<SessionStatusPayload> {
+    this.startCalls.push(cloneSettings(this.settings));
     if (this.startError) {
       throw new Error(this.startError);
     }
-    const localEnabled =
-      options?.localSourceEnabled ?? this.settings.localSourceEnabled;
-    const resolvedLocal = localEnabled
-      ? (options?.localSource ?? this.settings.localSource ?? "Built-in Microphone")
-      : null;
+    this.emitTranscriptUpdate(EMPTY_TRANSCRIPT);
     this.status = {
       state: "listening",
-      remoteSource: options?.remoteSource ?? this.settings.remoteSource,
-      localSource: resolvedLocal,
+      remoteSource: this.settings.remoteSource,
+      localSource: this.settings.localSourceEnabled
+        ? (this.settings.localSource ?? "Built-in Microphone")
+        : null,
       error: null,
       lastArchive: null,
     };
@@ -291,6 +299,7 @@ export class FakeBackendBridge implements BackendBridge {
   }
 
   emitSettingsChanged(settings: AppSettings): void {
+    this.rememberViewMode(settings.viewMode);
     this.settings = cloneSettings(settings);
     for (const handler of this.settingsHandlers) {
       handler(cloneSettings(this.settings));

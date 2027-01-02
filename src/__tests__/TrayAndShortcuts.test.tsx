@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS } from "../bridge/types";
+import { DEFAULT_SETTINGS, DEFAULT_SHORTCUTS, EMPTY_TRANSCRIPT } from "../bridge/types";
 
 describe("Menu Bar Tray & Configurable Global Keyboard Shortcuts", () => {
   it("displays, updates, and persists global keyboard shortcuts in Settings with clear validation feedback on conflict", async () => {
@@ -115,7 +115,9 @@ describe("Menu Bar Tray & Configurable Global Keyboard Shortcuts", () => {
     // Transcript continues capturing while hidden
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Background capture keeps running",
+        othersPartial: "Background capture keeps running",
         youLive: "",
         turns: [],
       });

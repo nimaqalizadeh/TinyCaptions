@@ -2,8 +2,14 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
+import transcriptFormat from "../../src-tauri/tests/fixtures/transcript_format.json";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS } from "../bridge/types";
+import {
+  DEFAULT_SETTINGS,
+  EMPTY_TRANSCRIPT,
+  type TranscriptTurn,
+} from "../bridge/types";
+import { formatTranscriptForCopy } from "../utils/formatTranscript";
 
 describe("Session Archive settings, status feedback, and Copy Transcript", () => {
   it("copies formatted chronological Others/You Transcript to clipboard during and after a Session with brief confirmation", async () => {
@@ -27,7 +33,9 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        othersLive: "Welcome everyone to the sprint review. Next up is",
+        ...EMPTY_TRANSCRIPT,
+        othersLive: "Next up is",
+        othersPartial: "Next up is",
         youLive: "Thanks for hosting.",
         turns: [
           {
@@ -73,6 +81,7 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     await user.click(screen.getByRole("button", { name: /stop session/i }));
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Welcome everyone to the sprint review.",
         youLive: "Thanks for hosting.",
         turns: [
@@ -122,9 +131,11 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     expect(wavToggle).toBeChecked();
 
     await user.clear(folderInput);
-    await user.type(folderInput, "/Users/test/Meetings");
+    await user.type(folderInput, "/Users/test/Work Meetings");
+    await user.tab();
 
-    expect(bridge.settings.archiveDir).toBe("/Users/test/Meetings");
+    expect(folderInput).toHaveValue("/Users/test/Work Meetings");
+    expect(bridge.settings.archiveDir).toBe("/Users/test/Work Meetings");
 
     await user.click(wavToggle);
     expect(wavToggle).not.toBeChecked();
@@ -167,5 +178,38 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     });
 
     expect(screen.getByText(/failed to create session archive/i)).toBeInTheDocument();
+  });
+
+  it("copies turns in the same Markdown the Session Archive saves", () => {
+    expect(
+      formatTranscriptForCopy({
+        ...EMPTY_TRANSCRIPT,
+        turns: transcriptFormat.turns as TranscriptTurn[],
+      })
+    ).toBe(transcriptFormat.markdown);
+  });
+
+  it("clears the previous Transcript when a Session starts from the menu bar or a shortcut", async () => {
+    const bridge = new FakeBackendBridge();
+    render(<App bridge={bridge} />);
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
+        othersLive: "Words from the last meeting",
+        othersPartial: "Words from the last meeting",
+      });
+    });
+    expect(screen.getByText("Words from the last meeting")).toBeInTheDocument();
+
+    await act(async () => {
+      await bridge.startSession();
+    });
+
+    expect(
+      screen.queryByText("Words from the last meeting")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /copy transcript/i })
+    ).toBeDisabled();
   });
 });

@@ -1,11 +1,10 @@
+mod common;
+
+use common::*;
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tinycaptions_lib::asr::{SessionController, SessionState, StartSessionRequest};
-use tinycaptions_lib::audio::{
-    AudioDeviceProvider, AudioSourceInfo, CaptureHandle, RawAudioChunk, DEFAULT_REMOTE_SOURCE,
-};
+use tinycaptions_lib::asr::{SessionState, StartSessionRequest};
+use tinycaptions_lib::audio::DEFAULT_REMOTE_SOURCE;
 use tinycaptions_lib::settings::{
     AppSettings, SettingsStore, ShortcutSettings, ViewMode, DEFAULT_SHORTCUT_TOGGLE_MINI_PILL,
     DEFAULT_SHORTCUT_TOGGLE_OVERLAY, DEFAULT_SHORTCUT_TOGGLE_SESSION,
@@ -13,16 +12,6 @@ use tinycaptions_lib::settings::{
 };
 use tinycaptions_lib::shortcuts::{ShortcutAction, ShortcutManager, ShortcutRegistrar};
 use tinycaptions_lib::tray::{TrayMenuSnapshot, TrayState};
-
-fn temp_settings_path(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir()
-        .join(format!("tinycaptions-shortcuts-test-{name}-{nanos}"))
-        .join("settings.json")
-}
 
 struct FakeShortcutRegistrar {
     registered: Mutex<HashSet<String>>,
@@ -66,7 +55,7 @@ impl ShortcutRegistrar for FakeShortcutRegistrar {
 
 #[test]
 fn settings_store_defaults_and_persists_global_shortcuts_with_legacy_fallback() {
-    let path = temp_settings_path("shortcut-roundtrip");
+    let path = temp_path("shortcut-roundtrip").join("settings.json");
 
     let store = SettingsStore::load_or_default(path.clone());
     let defaults = store.get();
@@ -214,34 +203,10 @@ fn shortcut_manager_registers_defaults_normalizes_aliases_detects_conflicts_and_
         .contains("CommandOrControl+Shift+J"));
 }
 
-struct DummyCaptureHandle;
-impl CaptureHandle for DummyCaptureHandle {}
-
-struct StubAudioDeviceProvider;
-impl AudioDeviceProvider for StubAudioDeviceProvider {
-    fn list_audio_sources(&self) -> Result<Vec<AudioSourceInfo>, String> {
-        Ok(vec![AudioSourceInfo {
-            name: DEFAULT_REMOTE_SOURCE.into(),
-            is_default: false,
-        }])
-    }
-
-    fn open_capture(
-        &self,
-        _source_name: &str,
-        _on_audio: Box<dyn FnMut(RawAudioChunk) + Send>,
-        _on_error: Box<dyn FnMut(String) + Send>,
-    ) -> Result<Box<dyn CaptureHandle>, String> {
-        Ok(Box::new(DummyCaptureHandle))
-    }
-}
-
 #[test]
 fn tray_menu_snapshot_reflects_listening_visibility_view_mode_and_click_through_without_stopping_session() {
-    let models_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("models");
-    let controller = SessionController::new(Arc::new(StubAudioDeviceProvider), models_dir);
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = controller(&provider);
 
     // Idle, visible, Compact Bar, unlocked
     let idle_snap = TrayMenuSnapshot::from_state(TrayState {

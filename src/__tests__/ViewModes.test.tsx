@@ -3,30 +3,25 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS } from "../bridge/types";
+import { DEFAULT_SETTINGS, EMPTY_TRANSCRIPT } from "../bridge/types";
 
-describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen Share", () => {
+describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => {
   it("switches between Compact Bar, Transcript Sidebar, and Mini Pill and restores persisted View Mode on launch", async () => {
     const user = userEvent.setup();
     const bridge = new FakeBackendBridge();
     bridge.settings = {
       ...DEFAULT_SETTINGS,
       viewMode: "transcriptSidebar",
-      sidebarDock: "left",
     };
 
     render(<App bridge={bridge} />);
 
-    // Restores persisted Transcript Sidebar View Mode & dock side on launch
+    // Restores persisted Transcript Sidebar View Mode on launch
     await waitFor(() => {
       expect(
         screen.getByRole("region", { name: /caption overlay/i })
       ).toHaveAttribute("data-view-mode", "transcriptSidebar");
     });
-    expect(
-      screen.getByRole("region", { name: /caption overlay/i })
-    ).toHaveAttribute("data-sidebar-dock", "left");
-
     // Switch to Mini Pill
     await user.click(screen.getByRole("button", { name: /mini pill/i }));
     expect(bridge.setViewModeCalls).toEqual(["miniPill"]);
@@ -37,24 +32,20 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
     // Mini Pill exposes listening indicator and Expand button returning to previous View Mode
     expect(screen.getByRole("button", { name: /expand/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /expand/i }));
-    expect(bridge.setViewModeCalls).toEqual(["miniPill", "transcriptSidebar"]);
+    expect(bridge.toggleMiniPillCalls).toBe(1);
     expect(
       screen.getByRole("region", { name: /caption overlay/i })
     ).toHaveAttribute("data-view-mode", "transcriptSidebar");
 
     // Switch to Compact Bar
     await user.click(screen.getByRole("button", { name: /compact bar/i }));
-    expect(bridge.setViewModeCalls).toEqual([
-      "miniPill",
-      "transcriptSidebar",
-      "compactBar",
-    ]);
+    expect(bridge.setViewModeCalls).toEqual(["miniPill", "compactBar"]);
     expect(
       screen.getByRole("region", { name: /caption overlay/i })
     ).toHaveAttribute("data-view-mode", "compactBar");
   });
 
-  it("renders scrollable chronologically interleaved Others and You history in Transcript Sidebar and switches left/right dock", async () => {
+  it("renders scrollable chronologically interleaved Others and You history in Transcript Sidebar", async () => {
     const user = userEvent.setup();
     const bridge = new FakeBackendBridge();
     render(<App bridge={bridge} />);
@@ -65,6 +56,7 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Let's check the rollout plan",
         youLive: "Sounds good to me",
         turns: [
@@ -192,6 +184,7 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Second remote sentence.",
         youLive: "First local reply.",
         othersPartial: "Third remote in progress",
@@ -241,6 +234,7 @@ describe("Caption Overlay View Modes, Snap Presets, Click-Through Lock & Screen 
 
     act(() => {
       bridge.emitTranscriptUpdate({
+        ...EMPTY_TRANSCRIPT,
         othersLive: "Newest live phrase right now",
         youLive: "",
         othersPartial: "Newest live phrase right now",
