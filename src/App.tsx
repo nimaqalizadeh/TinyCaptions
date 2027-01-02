@@ -116,15 +116,33 @@ export function App({ bridge }: AppProps) {
       })
     );
 
-    let snapshotRequestSeq = 0;
+    let snapshotInFlight = false;
+    let snapshotNeedsResync = false;
     const requestTranscriptSnapshot = () => {
-      const seq = ++snapshotRequestSeq;
-      void bridge.getTranscriptSnapshot().then((snapshot) => {
-        if (!active || seq !== snapshotRequestSeq) return;
-        const next = applyTranscriptSnapshot(transcriptRef.current, snapshot);
-        transcriptRef.current = next;
-        setTranscript(next);
-      });
+      if (snapshotInFlight) {
+        snapshotNeedsResync = true;
+        return;
+      }
+      snapshotInFlight = true;
+      snapshotNeedsResync = false;
+      void bridge
+        .getTranscriptSnapshot()
+        .then((snapshot) => {
+          if (!active) return;
+          const next = applyTranscriptSnapshot(transcriptRef.current, snapshot);
+          transcriptRef.current = next;
+          setTranscript(next);
+        })
+        .catch(() => {
+          // Ignore transient IPC error; a subsequent gap update will retry.
+        })
+        .finally(() => {
+          snapshotInFlight = false;
+          if (active && snapshotNeedsResync) {
+            snapshotNeedsResync = false;
+            requestTranscriptSnapshot();
+          }
+        });
     };
 
     void bridge

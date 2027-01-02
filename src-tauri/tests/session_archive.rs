@@ -560,7 +560,7 @@ fn temp_audio_is_stored_in_app_temp_dir_and_cleaned_up_after_normal_empty_and_di
 
     assert!(
         count_dir_entries(&temp_audio_dir) > 0,
-        "temp audio directory should hold active Session files during recording"
+        "temp audio directory should hold active Session files during a Session"
     );
     assert!(
         !archive_root.exists(),
@@ -828,6 +828,49 @@ fn startup_cleanup_removes_stale_temp_audio_without_touching_active_session() {
     let _ = std::fs::remove_dir_all(&temp_audio_dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_cleanup_skips_temp_audio_owned_by_another_live_process() {
+    let temp_audio_dir = temp_path("temp-audio-other-pid");
+    let mut live_child = std::process::Command::new("sleep")
+        .arg("10")
+        .spawn()
+        .expect("spawn helper child process");
+    let live_pid = live_child.id();
+
+    let live_other_dir = temp_audio_dir.join(format!("session-{live_pid}-12345-0"));
+    let dead_other_dir = temp_audio_dir.join("session-999999-12345-0");
+    std::fs::create_dir_all(&live_other_dir).unwrap();
+    std::fs::write(live_other_dir.join("remote.f32"), b"in use by other process").unwrap();
+    std::fs::create_dir_all(&dead_other_dir).unwrap();
+    std::fs::write(dead_other_dir.join("remote.f32"), b"stale dead process").unwrap();
+
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = SessionController::with_temp_audio_dir(
+        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
+        models_dir(),
+        temp_audio_dir.clone(),
+    );
+
+    controller.cleanup_stale_temp_audio();
+
+    let live_still_exists = live_other_dir.exists();
+    let dead_still_exists = dead_other_dir.exists();
+
+    let _ = live_child.kill();
+    let _ = live_child.wait();
+    let _ = std::fs::remove_dir_all(&temp_audio_dir);
+
+    assert!(
+        live_still_exists,
+        "temp audio directory belonging to another live process must not be deleted"
+    );
+    assert!(
+        !dead_still_exists,
+        "temp audio directory belonging to a dead process must be deleted"
+    );
+}
+
 #[test]
 fn unwritable_temp_audio_dir_keeps_captions_running_and_archives_both_transcript_files() {
     let blocking_temp_file = temp_path("temp-audio-blocked");
@@ -884,5 +927,59 @@ fn unwritable_temp_audio_dir_keeps_captions_running_and_archives_both_transcript
     );
 
     let _ = std::fs::remove_file(&blocking_temp_file);
+    let _ = std::fs::remove_dir_all(&archive_root);
+}
+
+#[test]
+fn empty_session_does_not_open_temp_audio_readers_or_surface_audio_error() {
+    let temp_audio_dir = temp_path("temp-audio-empty-session");
+    let archive_root = temp_path("archive-empty-session");
+
+    let provider = FakeAudioDeviceProvider::new(&[(DEFAULT_REMOTE_SOURCE, false)]);
+    let controller = SessionController::with_temp_audio_dir(
+        Arc::clone(&provider) as Arc<dyn AudioDeviceProvider>,
+        models_dir(),
+        temp_audio_dir.clone(),
+    );
+
+    controller
+        .start_session(
+            StartSessionRequest {
+                archive_dir: Some(archive_root.to_string_lossy().into_owned()),
+                save_audio_wav: true,
+                ..Default::default()
+            },
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+
+    // Push silence so temp audio file is written, while Transcript stays empty
+    provider.push_audio(DEFAULT_REMOTE_SOURCE, &vec![0.0f32; 16_000], 16_000, 1);
+
+    // Wait briefly or remove the temp file so opening it at Stop would fail if attempted
+    let mut removed_file = false;
+    for _ in 0..50 {
+        if let Ok(entries) = std::fs::read_dir(&temp_audio_dir) {
+            for entry in entries.flatten() {
+                let remote_file = entry.path().join("remote.f32");
+                if remote_file.exists() && std::fs::remove_file(&remote_file).is_ok() {
+                    removed_file = true;
+                }
+            }
+        }
+        if removed_file {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(removed_file, "expected remote.f32 temp file to exist");
+
+    let stopped = controller.stop_session().unwrap();
+    assert_eq!(stopped.state, SessionState::Idle);
+    assert_eq!(stopped.error, None);
+    assert!(stopped.last_archive.is_none());
+
+    let _ = std::fs::remove_dir_all(&temp_audio_dir);
     let _ = std::fs::remove_dir_all(&archive_root);
 }

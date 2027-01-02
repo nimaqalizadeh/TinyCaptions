@@ -2,7 +2,7 @@ use crate::transcript::{sort_turns_chronologically, TranscriptTurn};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const ARCHIVE_SAMPLE_RATE: u32 = 16_000;
@@ -91,7 +91,7 @@ impl F32FileWriter {
     pub fn write_silence(&mut self, mut sample_count: u64) -> Result<(), String> {
         let zeros = [0u8; AUDIO_BLOCK_SAMPLES * 4];
         while sample_count > 0 {
-            let batch = (sample_count as usize).min(AUDIO_BLOCK_SAMPLES);
+            let batch = sample_count.min(AUDIO_BLOCK_SAMPLES as u64) as usize;
             self.writer
                 .write_all(&zeros[..batch * 4])
                 .map_err(|e| format!("Failed to write silence to temporary Session audio: {e}"))?;
@@ -128,29 +128,38 @@ impl F32FileReader {
     }
 }
 
-impl PcmSampleReader for F32FileReader {
-    fn read_samples(&mut self, buf: &mut [f32]) -> Result<usize, String> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let max_samples = buf.len().min(AUDIO_BLOCK_SAMPLES);
-        let target_bytes = max_samples * 4;
-        let mut filled = 0usize;
-        while filled < target_bytes {
-            match self.reader.read(&mut self.byte_buf[filled..target_bytes]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) => {
-                    return Err(format!("Failed to read temporary Session audio: {e}"));
-                }
+fn read_f32_samples(
+    reader: &mut impl Read,
+    byte_buf: &mut [u8],
+    buf: &mut [f32],
+) -> Result<usize, String> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let max_samples = buf.len().min(byte_buf.len() / 4);
+    let target_bytes = max_samples * 4;
+    let mut filled = 0usize;
+    while filled < target_bytes {
+        match reader.read(&mut byte_buf[filled..target_bytes]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(format!("Failed to read temporary Session audio: {e}"));
             }
         }
-        let samples_read = filled / 4;
-        for (i, sample) in buf.iter_mut().take(samples_read).enumerate() {
-            let chunk: [u8; 4] = self.byte_buf[i * 4..(i + 1) * 4].try_into().unwrap();
-            *sample = f32::from_le_bytes(chunk);
-        }
-        Ok(samples_read)
+    }
+    let samples_read = filled / 4;
+    for (i, sample) in buf.iter_mut().take(samples_read).enumerate() {
+        let chunk: [u8; 4] = byte_buf[i * 4..(i + 1) * 4].try_into().unwrap();
+        *sample = f32::from_le_bytes(chunk);
+    }
+    Ok(samples_read)
+}
+
+impl PcmSampleReader for F32FileReader {
+    fn read_samples(&mut self, buf: &mut [f32]) -> Result<usize, String> {
+        read_f32_samples(&mut self.reader, &mut self.byte_buf, buf)
     }
 }
 
@@ -244,6 +253,20 @@ fn read_block_full(
     Ok(filled)
 }
 
+fn read_next_block(
+    reader: &mut Option<&mut dyn PcmSampleReader>,
+    buf: &mut [f32],
+) -> Result<usize, String> {
+    let Some(r) = reader.as_deref_mut() else {
+        return Ok(0);
+    };
+    let n = read_block_full(r, buf)?;
+    if n < buf.len() {
+        *reader = None;
+    }
+    Ok(n)
+}
+
 fn write_wav_16k_mono_streaming(
     path: &Path,
     mut remote: Option<&mut dyn PcmSampleReader>,
@@ -262,26 +285,8 @@ fn write_wav_16k_mono_streaming(
 
     let result = (|| -> Result<bool, String> {
         loop {
-            let r_len = match remote.as_deref_mut() {
-                Some(r) => {
-                    let n = read_block_full(r, &mut remote_buf)?;
-                    if n < AUDIO_BLOCK_SAMPLES {
-                        remote = None;
-                    }
-                    n
-                }
-                None => 0,
-            };
-            let l_len = match local.as_deref_mut() {
-                Some(l) => {
-                    let n = read_block_full(l, &mut local_buf)?;
-                    if n < AUDIO_BLOCK_SAMPLES {
-                        local = None;
-                    }
-                    n
-                }
-                None => 0,
-            };
+            let r_len = read_next_block(&mut remote, &mut remote_buf)?;
+            let l_len = read_next_block(&mut local, &mut local_buf)?;
 
             let count = r_len.max(l_len);
             if count == 0 {
@@ -407,4 +412,49 @@ pub fn write_session_archive(
         },
         audio_error,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct InterruptedOnceReader {
+        interrupted: bool,
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl Read for InterruptedOnceReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(std::io::Error::new(ErrorKind::Interrupted, "EINTR"));
+            }
+            let remaining = &self.bytes[self.pos..];
+            let n = remaining.len().min(buf.len());
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_f32_samples_retries_on_interrupted() {
+        let expected = [0.25f32, -0.5f32, 0.75f32];
+        let mut bytes = Vec::with_capacity(expected.len() * 4);
+        for s in expected {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut reader = InterruptedOnceReader {
+            interrupted: false,
+            bytes,
+            pos: 0,
+        };
+        let mut byte_buf = vec![0u8; AUDIO_BLOCK_SAMPLES * 4];
+        let mut out = [0.0f32; 4];
+
+        let count = read_f32_samples(&mut reader, &mut byte_buf, &mut out).unwrap();
+        assert_eq!(count, expected.len());
+        assert_eq!(&out[..count], &expected);
+    }
 }

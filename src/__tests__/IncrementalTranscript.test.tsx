@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS } from "../bridge/types";
+import {
+  DEFAULT_SETTINGS,
+  type TranscriptSnapshotPayload,
+} from "../bridge/types";
 import * as formatTranscript from "../utils/formatTranscript";
 
 describe("Incremental Transcript updates, snapshot recovery, and lazy Copy formatting", () => {
@@ -300,5 +303,202 @@ describe("Incremental Transcript updates, snapshot recovery, and lazy Copy forma
     ]);
 
     formatSpy.mockRestore();
+  });
+
+  it("coalesces rapid gap updates while a snapshot request is in flight without discarding recovery", async () => {
+    const bridge = new FakeBackendBridge();
+    bridge.settings = {
+      ...DEFAULT_SETTINGS,
+      viewMode: "transcriptSidebar",
+    };
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(bridge.getTranscriptSnapshotCalls).toBe(1);
+    });
+
+    const pending: Array<{
+      resolve: (snapshot: TranscriptSnapshotPayload) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    const snapshotSpy = vi
+      .spyOn(bridge, "getTranscriptSnapshot")
+      .mockImplementation(
+        () =>
+          new Promise<TranscriptSnapshotPayload>((resolve, reject) => {
+            pending.push({ resolve, reject });
+          })
+      );
+
+    // Emit multiple rapid gap updates while the first snapshot request is still pending
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        sessionId: 1,
+        revision: 5,
+        removedTurnIds: [],
+        addedTurns: [],
+        othersLive: "",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+      bridge.emitTranscriptUpdate({
+        sessionId: 1,
+        revision: 6,
+        removedTurnIds: [],
+        addedTurns: [],
+        othersLive: "",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+      bridge.emitTranscriptUpdate({
+        sessionId: 1,
+        revision: 7,
+        removedTurnIds: [],
+        addedTurns: [],
+        othersLive: "",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+    });
+
+    // Only one snapshot request should be in flight; extra gaps coalesce
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    expect(pending).toHaveLength(1);
+
+    // Resolving the first snapshot must apply it (not discard it) and issue one follow-up
+    await act(async () => {
+      pending[0].resolve({
+        sessionId: 1,
+        revision: 5,
+        turns: [
+          {
+            id: 1,
+            speaker: "Others",
+            text: "Recovered at rev 5.",
+            start: 1.0,
+            end: 2.0,
+          },
+        ],
+        othersLive: "Recovered at rev 5.",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Recovered at rev 5.")).toBeInTheDocument();
+      expect(snapshotSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Resolve the single coalesced follow-up snapshot
+    await act(async () => {
+      pending[1].resolve({
+        sessionId: 1,
+        revision: 7,
+        turns: [
+          {
+            id: 1,
+            speaker: "Others",
+            text: "Recovered at rev 5.",
+            start: 1.0,
+            end: 2.0,
+          },
+          {
+            id: 2,
+            speaker: "You",
+            text: "Recovered at rev 7.",
+            start: 3.0,
+            end: 4.0,
+          },
+        ],
+        othersLive: "Recovered at rev 5.",
+        youLive: "Recovered at rev 7.",
+        othersPartial: "",
+        youPartial: "",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Recovered at rev 7.")).toBeInTheDocument();
+    });
+    expect(snapshotSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles snapshot IPC rejection cleanly and allows subsequent recovery", async () => {
+    const bridge = new FakeBackendBridge();
+    bridge.settings = {
+      ...DEFAULT_SETTINGS,
+      viewMode: "transcriptSidebar",
+    };
+
+    render(<App bridge={bridge} />);
+    await waitFor(() => {
+      expect(bridge.getTranscriptSnapshotCalls).toBe(1);
+    });
+
+    const snapshotSpy = vi
+      .spyOn(bridge, "getTranscriptSnapshot")
+      .mockRejectedValueOnce(new Error("IPC temporarily unavailable"))
+      .mockResolvedValueOnce({
+        sessionId: 1,
+        revision: 6,
+        turns: [
+          {
+            id: 1,
+            speaker: "Others",
+            text: "Recovered after rejection.",
+            start: 1.0,
+            end: 2.0,
+          },
+        ],
+        othersLive: "Recovered after rejection.",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        sessionId: 1,
+        revision: 5,
+        removedTurnIds: [],
+        addedTurns: [],
+        othersLive: "",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+    });
+
+    await waitFor(() => {
+      expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Next gap update should be able to request a snapshot again (snapshotInFlight reset)
+    act(() => {
+      bridge.emitTranscriptUpdate({
+        sessionId: 1,
+        revision: 6,
+        removedTurnIds: [],
+        addedTurns: [],
+        othersLive: "",
+        youLive: "",
+        othersPartial: "",
+        youPartial: "",
+      });
+    });
+
+    await waitFor(() => {
+      expect(snapshotSpy).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByText("Recovered after rejection.")
+      ).toBeInTheDocument();
+    });
   });
 });
