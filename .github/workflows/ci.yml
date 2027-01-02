@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - uses: extractions/setup-just@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Cache bundled TinyASR models
+        id: models-cache
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/resources/models
+          key: tinyasr-models-${{ hashFiles('scripts/fetch-models.sh') }}
+
+      - name: Fetch TinyASR models
+        if: steps.models-cache.outputs.cache-hit != 'true'
+        run: just fetch-models
+
+      - name: Run full check (lint, build, tests)
+        run: just check

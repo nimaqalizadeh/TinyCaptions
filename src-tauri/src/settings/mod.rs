@@ -41,18 +41,17 @@ pub fn expand_archive_dir(raw: &str) -> PathBuf {
     if trimmed.is_empty() {
         return PathBuf::from(default_archive_dir());
     }
-    if trimmed == "~" {
-        if let Some(home) = home_dir() {
-            return home;
-        }
+    if trimmed == "~"
+        && let Some(home) = home_dir()
+    {
+        return home;
     }
     if let Some(rest) = trimmed
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
+        && let Some(home) = home_dir()
     {
-        if let Some(home) = home_dir() {
-            return home.join(rest);
-        }
+        return home.join(rest);
     }
     PathBuf::from(trimmed)
 }

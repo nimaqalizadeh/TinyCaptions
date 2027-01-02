@@ -296,9 +296,9 @@ impl TranscriptState {
                     return false;
                 }
                 *slot = next_partial;
-                return true;
+                true
             }
-            Event::Commit(words) if words.is_empty() => return false,
+            Event::Commit(words) if words.is_empty() => false,
             Event::Commit(words) => {
                 let added = self.push_turn(origin, &words);
                 let had_partial = !self.partial(origin.speaker).is_empty();
@@ -308,7 +308,7 @@ impl TranscriptState {
                     sort_turns_chronologically(&mut self.turns);
                     return true;
                 }
-                return had_partial;
+                had_partial
             }
             Event::Replace(words) => {
                 let (removed, added) = self.replace_turns(origin, words);
@@ -328,9 +328,9 @@ impl TranscriptState {
                 } else {
                     mutated_turns = had_partial;
                 }
-                return mutated_turns;
+                mutated_turns
             }
-            Event::Eou { .. } => return false,
+            Event::Eou { .. } => false,
         }
     }
 

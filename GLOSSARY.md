@@ -33,7 +33,7 @@ The floating, always-on-top on-screen window that displays the active **Transcri
 _Avoid_: Box, popup, widget, HUD
 
 **View Mode**:
-The active layout of the **Caption Overlay**: **Compact Bar** (floating bottom/top/corner caption strip with separate `Others` and `You` live slots), **Transcript Sidebar** (docked left/right scrollable conversation history), or **Mini Pill** (compact status badge for screen sharing).
+The active layout of the **Caption Overlay**: **Compact Bar** (free-floating caption strip with separate `Others` and `You` live slots), **Transcript Sidebar** (free-floating scrollable conversation history), or **Mini Pill** (compact status badge for screen sharing).
 _Avoid_: Layout, state, panel
 
 **Context Words**:
