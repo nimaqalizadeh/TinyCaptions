@@ -33,18 +33,16 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Next up is",
-        othersPartial: "Next up is",
-        youLive: "Thanks for hosting.",
-        turns: [
+        sessionId: 1,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 1,
             speaker: "Others",
             text: "Welcome everyone to the sprint review.",
             start: 0.4,
             end: 2.3,
-            words: [],
           },
           {
             id: 2,
@@ -52,9 +50,12 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
             text: "Thanks for hosting.",
             start: 2.5,
             end: 3.4,
-            words: [],
           },
         ],
+        othersLive: "Next up is",
+        othersPartial: "Next up is",
+        youLive: "Thanks for hosting.",
+        youPartial: "",
       });
     });
 
@@ -81,27 +82,14 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     await user.click(screen.getByRole("button", { name: /stop session/i }));
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
+        sessionId: 1,
+        revision: 2,
+        removedTurnIds: [],
+        addedTurns: [],
         othersLive: "Welcome everyone to the sprint review.",
         youLive: "Thanks for hosting.",
-        turns: [
-          {
-            id: 1,
-            speaker: "Others",
-            text: "Welcome everyone to the sprint review.",
-            start: 0.4,
-            end: 2.3,
-            words: [],
-          },
-          {
-            id: 2,
-            speaker: "You",
-            text: "Thanks for hosting.",
-            start: 2.5,
-            end: 3.4,
-            words: [],
-          },
-        ],
+        othersPartial: "",
+        youPartial: "",
       });
     });
 
@@ -194,9 +182,14 @@ describe("Session Archive settings, status feedback, and Copy Transcript", () =>
     render(<App bridge={bridge} />);
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
+        sessionId: 0,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [],
         othersLive: "Words from the last meeting",
         othersPartial: "Words from the last meeting",
+        youLive: "",
+        youPartial: "",
       });
     });
     expect(screen.getByText("Words from the last meeting")).toBeInTheDocument();

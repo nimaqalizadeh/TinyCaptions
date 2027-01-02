@@ -4,7 +4,53 @@ use common::*;
 use std::sync::{Arc, Mutex};
 use tinycaptions_lib::asr::{SessionState, StartSessionRequest};
 use tinycaptions_lib::audio::DEFAULT_REMOTE_SOURCE;
-use tinycaptions_lib::transcript::{Speaker, TranscriptUpdatePayload};
+use tinycaptions_lib::transcript::{
+    OverlayTurn, Speaker, TranscriptSnapshotPayload, TranscriptUpdatePayload,
+};
+
+fn replay_updates(
+    mut state: TranscriptSnapshotPayload,
+    updates: &[TranscriptUpdatePayload],
+) -> TranscriptSnapshotPayload {
+    for update in updates {
+        if update.session_id > state.session_id && update.revision == 0 {
+            state.session_id = update.session_id;
+            state.revision = 0;
+            state.turns.clear();
+        } else if update.session_id == state.session_id && update.revision <= state.revision {
+            continue;
+        } else {
+            assert_eq!(
+                update.session_id, state.session_id,
+                "unexpected session_id jump"
+            );
+            assert_eq!(
+                update.revision,
+                state.revision + 1,
+                "expected strict revision ordering with no gaps"
+            );
+            state.revision = update.revision;
+        }
+
+        if !update.removed_turn_ids.is_empty() {
+            state
+                .turns
+                .retain(|t| !update.removed_turn_ids.contains(&t.id));
+        }
+        state.turns.extend(update.added_turns.iter().cloned());
+        state.turns.sort_by(|a, b| {
+            a.start
+                .total_cmp(&b.start)
+                .then_with(|| a.end.total_cmp(&b.end))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        state.others_live = update.others_live.clone();
+        state.you_live = update.you_live.clone();
+        state.others_partial = update.others_partial.clone();
+        state.you_partial = update.you_partial.clone();
+    }
+    state
+}
 
 #[test]
 fn dual_channel_session_runs_independent_others_and_you_without_interference_and_merges_turns_chronologically()
@@ -95,7 +141,23 @@ fn dual_channel_session_runs_independent_others_and_you_without_interference_and
     }
     assert!(saw_others && saw_you);
 
+    // Verify strict revision ordering (0, 1, 2, ...) with no gaps and full replay parity
+    let session_id = recorded[0].session_id;
+    assert!(session_id > 0);
+    for (idx, payload) in recorded.iter().enumerate() {
+        assert_eq!(payload.session_id, session_id);
+        assert_eq!(
+            payload.revision, idx as u64,
+            "updates must arrive in strict revision order with no gaps"
+        );
+    }
+
     let final_snapshot = controller.transcript_snapshot();
+    assert_eq!(
+        replay_updates(TranscriptSnapshotPayload::default(), &recorded),
+        final_snapshot,
+        "replaying every incremental update must exactly rebuild the final Transcript after Stop reformat"
+    );
     assert!(
         final_snapshot.others_live.to_lowercase().contains("hello")
             && final_snapshot.others_live.to_lowercase().contains("meeting"),
@@ -278,10 +340,10 @@ fn turning_off_local_source_mid_session_releases_it_and_keeps_what_was_said() {
     assert!(!provider.is_capturing("RODE NT-USB"));
     assert!(provider.is_capturing(DEFAULT_REMOTE_SOURCE));
     assert_eq!(provider.opened(), [DEFAULT_REMOTE_SOURCE, "RODE NT-USB"]);
-    let you_turns = |turns: &[_]| {
+    let you_turns = |turns: &[OverlayTurn]| {
         turns
             .iter()
-            .filter(|t: &&tinycaptions_lib::transcript::TranscriptTurn| t.speaker == Speaker::You)
+            .filter(|t| t.speaker == Speaker::You)
             .count()
     };
     let before = you_turns(&controller.transcript_snapshot().turns);
@@ -316,4 +378,83 @@ fn switching_remote_source_mid_session_keeps_listening_on_the_new_one() {
     let status = controller.switch_sources("Unplugged", false, None);
     assert_eq!(status.state, SessionState::Error);
     assert!(status.error.unwrap().contains("Unplugged"));
+}
+
+#[test]
+fn mid_session_snapshot_and_source_changes_preserve_ordered_revisions_and_replay_parity() {
+    let provider = FakeAudioDeviceProvider::new(&[
+        (DEFAULT_REMOTE_SOURCE, false),
+        ("Backup Loopback", false),
+        ("RODE NT-USB", true),
+    ]);
+    let controller = controller(&provider);
+
+    let updates: Arc<Mutex<Vec<TranscriptUpdatePayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let updates_cb = Arc::clone(&updates);
+
+    controller
+        .start_session(
+            StartSessionRequest {
+                remote_source: Some(DEFAULT_REMOTE_SOURCE.into()),
+                local_source_enabled: true,
+                local_source: Some("RODE NT-USB".into()),
+                ..Default::default()
+            },
+            Arc::new(move |payload| {
+                updates_cb.lock().unwrap().push(payload);
+            }),
+            Arc::new(|_| {}),
+        )
+        .expect("session should start");
+
+    let mut speech = hello_16k_mono();
+    speech.extend(vec![0.0; 16_000]);
+
+    // Both speakers talk
+    provider.push_audio(DEFAULT_REMOTE_SOURCE, &speech, 16_000, 1);
+    provider.push_audio("RODE NT-USB", &speech, 16_000, 1);
+
+    // Turn Local Source off and switch Remote Source mid-Session (flushes the initial workers)
+    let status = controller.switch_sources("Backup Loopback", false, None);
+    assert_eq!(status.state, SessionState::Listening);
+
+    // Take a mid-Session snapshot while the Session is still actively listening
+    let mid_snapshot = controller.transcript_snapshot();
+    assert!(mid_snapshot.session_id > 0);
+    assert!(mid_snapshot.revision > 0);
+    assert!(
+        !mid_snapshot.turns.is_empty(),
+        "mid-Session snapshot should contain turns committed so far"
+    );
+
+    provider.push_audio("Backup Loopback", &speech, 16_000, 1);
+
+    // Turn Local Source back on and continue speaking
+    let status = controller.switch_sources("Backup Loopback", true, Some("RODE NT-USB"));
+    assert_eq!(status.state, SessionState::Listening);
+    provider.push_audio("RODE NT-USB", &speech, 16_000, 1);
+
+    controller.stop_session().expect("session should stop");
+
+    let recorded = updates.lock().unwrap();
+    let session_id = recorded[0].session_id;
+    for (idx, payload) in recorded.iter().enumerate() {
+        assert_eq!(payload.session_id, session_id);
+        assert_eq!(
+            payload.revision, idx as u64,
+            "revisions must stay contiguous across mid-Session source changes"
+        );
+    }
+
+    let final_snapshot = controller.transcript_snapshot();
+    assert!(final_snapshot.revision > mid_snapshot.revision);
+
+    // Replay from scratch matches final snapshot
+    assert_eq!(
+        replay_updates(TranscriptSnapshotPayload::default(), &recorded),
+        final_snapshot
+    );
+
+    // Replay from mid-Session snapshot (ignoring already-applied revisions) matches final snapshot
+    assert_eq!(replay_updates(mid_snapshot, &recorded), final_snapshot);
 }

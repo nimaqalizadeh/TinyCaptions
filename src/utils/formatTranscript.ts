@@ -1,4 +1,7 @@
-import type { TranscriptTurn, TranscriptUpdatePayload } from "../bridge/types";
+import type {
+  TranscriptSnapshotPayload,
+  TranscriptTurn,
+} from "../bridge/types";
 
 export function formatTimestamp(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -7,16 +10,28 @@ export function formatTimestamp(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export function compareTurns(a: TranscriptTurn, b: TranscriptTurn): number {
+  if (a.start !== b.start) return a.start - b.start;
+  if (a.end !== b.end) return a.end - b.end;
+  return a.id - b.id;
+}
+
 export function sortTurns(turns: TranscriptTurn[]): TranscriptTurn[] {
-  return [...turns].sort((a, b) => {
-    if (a.start !== b.start) return a.start - b.start;
-    if (a.end !== b.end) return a.end - b.end;
-    return a.id - b.id;
-  });
+  return [...turns].sort(compareTurns);
+}
+
+export function hasTranscriptContent(
+  transcript: TranscriptSnapshotPayload
+): boolean {
+  return (
+    transcript.turns.length > 0 ||
+    transcript.othersPartial.trim().length > 0 ||
+    transcript.youPartial.trim().length > 0
+  );
 }
 
 export function formatTranscriptForCopy(
-  transcript: TranscriptUpdatePayload
+  transcript: TranscriptSnapshotPayload
 ): string {
   const paragraphs = sortTurns(transcript.turns)
     .filter((turn) => turn.text.trim())

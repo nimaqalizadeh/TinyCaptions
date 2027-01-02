@@ -407,6 +407,11 @@ fn get_session_status(state: State<'_, AppState>) -> SessionStatusPayload {
 }
 
 #[tauri::command]
+fn get_transcript_snapshot(state: State<'_, AppState>) -> transcript::TranscriptSnapshotPayload {
+    state.controller.transcript_snapshot()
+}
+
+#[tauri::command]
 fn start_session(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -576,6 +581,7 @@ pub fn run() {
             set_overlay_visible,
             set_content_protected,
             get_session_status,
+            get_transcript_snapshot,
             start_session,
             stop_session,
             copy_to_clipboard,

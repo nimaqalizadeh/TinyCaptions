@@ -5,11 +5,13 @@ use crate::audio::{
     DEFAULT_REMOTE_SOURCE,
 };
 use crate::settings::{expand_archive_dir, sanitize_context_words};
-use crate::transcript::{ChannelOrigin, Speaker, TranscriptState, TranscriptUpdatePayload};
+use crate::transcript::{
+    ChannelOrigin, Speaker, TranscriptSnapshotPayload, TranscriptState, TranscriptUpdatePayload,
+};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -186,6 +188,7 @@ pub fn load_shared_models(models_dir: &Path) -> Result<Arc<Models>, String> {
 
 fn apply_and_emit_events(
     transcript: &Mutex<TranscriptState>,
+    emit_lock: &Mutex<()>,
     origin: ChannelOrigin,
     events: Vec<Event>,
     on_transcript: &TranscriptCallback,
@@ -193,21 +196,12 @@ fn apply_and_emit_events(
     if events.is_empty() {
         return;
     }
-    let snapshot = {
+    let _emit_guard = emit_lock.lock().unwrap();
+    let payload = {
         let mut tr = transcript.lock().unwrap();
-        let mut changed = false;
-        for ev in events {
-            if tr.apply_event(origin, ev) {
-                changed = true;
-            }
-        }
-        if changed {
-            Some(tr.snapshot())
-        } else {
-            None
-        }
+        tr.apply_events(origin, events)
     };
-    if let Some(payload) = snapshot {
+    if let Some(payload) = payload {
         on_transcript(payload);
     }
 }
@@ -350,7 +344,9 @@ pub struct SessionController {
     models_load_count: AtomicUsize,
     status: Arc<Mutex<SessionStatusPayload>>,
     applied_context_words: Mutex<Vec<String>>,
+    next_session_id: AtomicU64,
     transcript: Arc<Mutex<TranscriptState>>,
+    transcript_emit_lock: Arc<Mutex<()>>,
     active: Mutex<ActiveSlot>,
 }
 
@@ -363,7 +359,9 @@ impl SessionController {
             models_load_count: AtomicUsize::new(0),
             status: Arc::new(Mutex::new(SessionStatusPayload::default())),
             applied_context_words: Mutex::new(Vec::new()),
+            next_session_id: AtomicU64::new(0),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
+            transcript_emit_lock: Arc::new(Mutex::new(())),
             active: Mutex::new(ActiveSlot::Idle),
         }
     }
@@ -384,7 +382,7 @@ impl SessionController {
         self.applied_context_words.lock().unwrap().clone()
     }
 
-    pub fn transcript_snapshot(&self) -> TranscriptUpdatePayload {
+    pub fn transcript_snapshot(&self) -> TranscriptSnapshotPayload {
         self.transcript.lock().unwrap().snapshot()
     }
 
@@ -443,6 +441,7 @@ impl SessionController {
             .unwrap()
             .open_channel(speaker, offset_secs);
         let transcript_ref = Arc::clone(&self.transcript);
+        let emit_lock_ref = Arc::clone(&self.transcript_emit_lock);
         let models = Arc::clone(&context.models);
         let context_words = context.context_words.clone();
         let record_audio = context.record_audio;
@@ -489,12 +488,19 @@ impl SessionController {
                                 recorded_pcm.extend_from_slice(&pcm_16k);
                             }
                             let events = session.push(&pcm_16k);
-                            apply_and_emit_events(&transcript_ref, origin, events, &on_transcript);
+                            apply_and_emit_events(
+                                &transcript_ref,
+                                &emit_lock_ref,
+                                origin,
+                                events,
+                                &on_transcript,
+                            );
                         }
                         WorkerMsg::Stop => {
                             let final_events = session.finish();
                             apply_and_emit_events(
                                 &transcript_ref,
+                                &emit_lock_ref,
                                 origin,
                                 final_events,
                                 &on_transcript,
@@ -666,8 +672,16 @@ impl SessionController {
         *self.applied_context_words.lock().unwrap() = context_words.clone();
 
         // Clear the previous Session's Transcript here and on screen
-        *self.transcript.lock().unwrap() = TranscriptState::default();
-        on_transcript(TranscriptUpdatePayload::default());
+        let session_id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let _emit_guard = self.transcript_emit_lock.lock().unwrap();
+            let initial_update = self
+                .transcript
+                .lock()
+                .unwrap()
+                .reset_for_session(session_id);
+            on_transcript(initial_update);
+        }
 
         let mut session = ActiveSession {
             context: SessionContext {

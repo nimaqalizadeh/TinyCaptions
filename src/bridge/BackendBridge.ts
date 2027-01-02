@@ -7,6 +7,7 @@ import type {
   AudioSourceInfo,
   SessionStatusPayload,
   ShortcutSettings,
+  TranscriptSnapshotPayload,
   TranscriptUpdatePayload,
   UnlistenFn,
   ViewMode,
@@ -41,6 +42,7 @@ export interface BackendBridge {
   onOpenSettingsRequested(handler: () => void): Promise<UnlistenFn>;
   setContentProtected(enabled: boolean): Promise<AppSettings>;
   getSessionStatus(): Promise<SessionStatusPayload>;
+  getTranscriptSnapshot(): Promise<TranscriptSnapshotPayload>;
   startSession(): Promise<SessionStatusPayload>;
   stopSession(): Promise<SessionStatusPayload>;
   onTranscriptUpdate(
@@ -126,6 +128,10 @@ export class TauriBackendBridge implements BackendBridge {
 
   async getSessionStatus(): Promise<SessionStatusPayload> {
     return invoke<SessionStatusPayload>("get_session_status");
+  }
+
+  async getTranscriptSnapshot(): Promise<TranscriptSnapshotPayload> {
+    return invoke<TranscriptSnapshotPayload>("get_transcript_snapshot");
   }
 
   async startSession(): Promise<SessionStatusPayload> {

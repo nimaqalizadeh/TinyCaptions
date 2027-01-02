@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { FakeBackendBridge } from "../bridge/FakeBackendBridge";
-import { DEFAULT_SETTINGS, EMPTY_TRANSCRIPT } from "../bridge/types";
+import { DEFAULT_SETTINGS } from "../bridge/types";
 
 describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => {
   it("switches between Compact Bar, Transcript Sidebar, and Mini Pill and restores persisted View Mode on launch", async () => {
@@ -56,17 +56,16 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Let's check the rollout plan",
-        youLive: "Sounds good to me",
-        turns: [
+        sessionId: 0,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 2,
             speaker: "You",
             text: "Yes, BlackHole 2ch is connected.",
             start: 4.5,
             end: 6.2,
-            words: [],
           },
           {
             id: 1,
@@ -74,7 +73,6 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
             text: "Can everyone hear me okay?",
             start: 1.0,
             end: 3.1,
-            words: [],
           },
           {
             id: 3,
@@ -82,9 +80,12 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
             text: "Great, let's get started.",
             start: 7.0,
             end: 8.8,
-            words: [],
           },
         ],
+        othersLive: "Let's check the rollout plan",
+        youLive: "Sounds good to me",
+        othersPartial: "",
+        youPartial: "",
       });
     });
 
@@ -184,19 +185,16 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Second remote sentence.",
-        youLive: "First local reply.",
-        othersPartial: "Third remote in progress",
-        youPartial: "",
-        turns: [
+        sessionId: 0,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 1,
             speaker: "Others",
             text: "First remote sentence.",
             start: 0.5,
             end: 2.0,
-            words: [],
           },
           {
             id: 2,
@@ -204,7 +202,6 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
             text: "First local reply.",
             start: 2.2,
             end: 3.4,
-            words: [],
           },
           {
             id: 3,
@@ -212,9 +209,12 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
             text: "Second remote sentence.",
             start: 4.0,
             end: 5.5,
-            words: [],
           },
         ],
+        othersLive: "Second remote sentence.",
+        youLive: "First local reply.",
+        othersPartial: "Third remote in progress",
+        youPartial: "",
       });
     });
 
@@ -234,19 +234,16 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
 
     act(() => {
       bridge.emitTranscriptUpdate({
-        ...EMPTY_TRANSCRIPT,
-        othersLive: "Newest live phrase right now",
-        youLive: "",
-        othersPartial: "Newest live phrase right now",
-        youPartial: "",
-        turns: [
+        sessionId: 0,
+        revision: 1,
+        removedTurnIds: [],
+        addedTurns: [
           {
             id: 1,
             speaker: "Others",
             text: "Old first turn from minutes ago.",
             start: 0.5,
             end: 2.5,
-            words: [],
           },
           {
             id: 2,
@@ -254,9 +251,12 @@ describe("Caption Overlay View Modes, Click-Through Lock & Screen Share", () => 
             text: "Old second turn from earlier.",
             start: 3.0,
             end: 5.0,
-            words: [],
           },
         ],
+        othersLive: "Newest live phrase right now",
+        youLive: "",
+        othersPartial: "Newest live phrase right now",
+        youPartial: "",
       });
     });
 
