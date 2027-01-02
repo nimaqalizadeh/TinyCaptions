@@ -57,6 +57,13 @@ pub fn resolve_settings_path(app: &AppHandle) -> PathBuf {
         .join("settings.json")
 }
 
+pub fn resolve_temp_audio_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("tinycaptions"))
+        .join("session-audio")
+}
+
 pub fn resolve_models_dir(app: &AppHandle) -> PathBuf {
     if let Ok(res_dir) = app.path().resource_dir() {
         let bundled = res_dir.join("resources").join("models");
@@ -483,6 +490,7 @@ pub fn run() {
         .setup(|app| {
             let models_dir = resolve_models_dir(app.handle());
             let settings_path = resolve_settings_path(app.handle());
+            let temp_audio_dir = resolve_temp_audio_dir(app.handle());
             let settings = Arc::new(SettingsStore::load_or_default(settings_path));
             let initial_settings = settings.get();
             let initial_previous_mode = if initial_settings.view_mode == ViewMode::MiniPill {
@@ -491,7 +499,12 @@ pub fn run() {
                 initial_settings.view_mode
             };
             let provider = Arc::new(CpalAudioDeviceProvider::new());
-            let controller = Arc::new(SessionController::new(provider, models_dir));
+            let controller = Arc::new(SessionController::with_temp_audio_dir(
+                provider,
+                models_dir,
+                temp_audio_dir,
+            ));
+            controller.cleanup_stale_temp_audio();
             let shortcuts = Arc::new(ShortcutManager::new());
 
             let tray = TrayController::create(

@@ -1,4 +1,7 @@
-use crate::archive::{write_session_archive, ArchiveInput, SessionArchiveInfo, ARCHIVE_SAMPLE_RATE};
+use crate::archive::{
+    write_session_archive, ArchiveInput, F32FileReader, F32FileWriter, PcmSampleReader,
+    SessionArchiveInfo, ARCHIVE_SAMPLE_RATE,
+};
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::{
     resolve_default_local_source, AudioDeviceProvider, CaptureHandle, RawAudioChunk,
@@ -8,13 +11,16 @@ use crate::settings::{expand_archive_dir, sanitize_context_words};
 use crate::transcript::{ChannelOrigin, Speaker, TranscriptState, TranscriptUpdatePayload};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tinyasr::{Event, Models, Options, Session, DEFAULT_BEAM};
+
+static NEXT_TEMP_DIR_ID: AtomicU64 = AtomicU64::new(1);
 
 pub const LANGUAGE_EN: &str = "en";
 
@@ -204,20 +210,101 @@ enum WorkerMsg {
     Stop,
 }
 
+struct WorkerAudioOutcome {
+    written_samples: u64,
+    audio_error: Option<String>,
+}
+
+struct ChannelAudioRecorder {
+    writer: F32FileWriter,
+    written_samples: u64,
+    pending_silence_samples: u64,
+}
+
+impl ChannelAudioRecorder {
+    fn write_chunk(&mut self, pcm_16k: &[f32]) -> Result<(), String> {
+        if pcm_16k.is_empty() {
+            return Ok(());
+        }
+        if self.pending_silence_samples > 0 {
+            self.writer.write_silence(self.pending_silence_samples)?;
+            self.written_samples += self.pending_silence_samples;
+            self.pending_silence_samples = 0;
+        }
+        self.writer.write_samples(pcm_16k)?;
+        self.written_samples += pcm_16k.len() as u64;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<u64, String> {
+        self.writer.flush()?;
+        Ok(self.written_samples)
+    }
+}
+
+struct SessionTempDir {
+    path: PathBuf,
+    active_registry: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl SessionTempDir {
+    fn create(root: &Path, active_registry: Arc<Mutex<Option<PathBuf>>>) -> Result<Self, String> {
+        fs::create_dir_all(root).map_err(|e| {
+            format!(
+                "Failed to prepare temporary Session audio directory {}: {e}",
+                root.display()
+            )
+        })?;
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = NEXT_TEMP_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("session-{pid}-{nanos}-{seq}"));
+        fs::create_dir(&path).map_err(|e| {
+            format!(
+                "Failed to create temporary Session audio folder {}: {e}",
+                path.display()
+            )
+        })?;
+        *active_registry.lock().unwrap() = Some(path.clone());
+        Ok(Self {
+            path,
+            active_registry,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SessionTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+        let mut active = self.active_registry.lock().unwrap();
+        if active.as_deref() == Some(self.path.as_path()) {
+            *active = None;
+        }
+    }
+}
+
 struct ChannelWorker {
     capture_handle: Option<Box<dyn CaptureHandle>>,
     worker_tx: mpsc::SyncSender<WorkerMsg>,
-    worker_join: thread::JoinHandle<Vec<f32>>,
-    offset_secs: f32,
+    worker_join: thread::JoinHandle<WorkerAudioOutcome>,
 }
 
 /// One speaker's side of a Session. Its Audio Source can be closed and reopened
-/// while the Session runs, so the recorded audio outlives any single worker.
+/// while the Session runs, so the temporary audio file outlives any single worker.
 struct Channel {
     speaker: Speaker,
     source: Option<String>,
     worker: Option<ChannelWorker>,
-    recorded_pcm_16k: Vec<f32>,
+    audio_file_path: Option<PathBuf>,
+    written_samples: u64,
+    audio_error: Option<String>,
 }
 
 impl Channel {
@@ -226,7 +313,16 @@ impl Channel {
             speaker,
             source: None,
             worker: None,
-            recorded_pcm_16k: Vec::new(),
+            audio_file_path: None,
+            written_samples: 0,
+            audio_error: None,
+        }
+    }
+
+    fn temp_file_name(&self) -> &'static str {
+        match self.speaker {
+            Speaker::Others => "remote.f32",
+            Speaker::You => "local.f32",
         }
     }
 
@@ -240,23 +336,30 @@ impl Channel {
         }
     }
 
-    /// Stops capture, lets the recognizer finalize, and keeps the recorded audio
-    /// at the position in the Session where it was captured.
+    /// Stops capture, lets the recognizer finalize, and flushes the temporary
+    /// audio file so it can be reopened on a source switch or read at Stop.
     fn close(&mut self) {
         self.stop_capture();
         let Some(worker) = self.worker.take() else {
             return;
         };
         let _ = worker.worker_tx.send(WorkerMsg::Stop);
-        let pcm = worker.worker_join.join().unwrap_or_default();
-        if pcm.is_empty() {
-            return;
+        if let Ok(outcome) = worker.worker_join.join() {
+            self.written_samples = outcome.written_samples;
+            if let Some(err) = outcome.audio_error {
+                self.audio_error.get_or_insert(err);
+            }
         }
-        let offset = (worker.offset_secs * ARCHIVE_SAMPLE_RATE as f32) as usize;
-        if self.recorded_pcm_16k.len() < offset {
-            self.recorded_pcm_16k.resize(offset, 0.0);
+    }
+
+    fn open_audio_reader(&self) -> Result<Option<F32FileReader>, String> {
+        if self.written_samples == 0 {
+            return Ok(None);
         }
-        self.recorded_pcm_16k.extend(pcm);
+        let Some(path) = self.audio_file_path.as_deref() else {
+            return Ok(None);
+        };
+        F32FileReader::open(path).map(Some)
     }
 }
 
@@ -277,6 +380,8 @@ struct ActiveSession {
     local: Channel,
     started_at: DateTime<Local>,
     archive_dir: Option<PathBuf>,
+    temp_audio_dir: Option<SessionTempDir>,
+    audio_error: Option<String>,
 }
 
 impl ActiveSession {
@@ -333,6 +438,8 @@ impl Drop for StartingGuard<'_> {
 pub struct SessionController {
     provider: Arc<dyn AudioDeviceProvider>,
     models_dir: PathBuf,
+    temp_audio_dir: PathBuf,
+    active_temp_dir: Arc<Mutex<Option<PathBuf>>>,
     shared_models: Mutex<Option<Arc<Models>>>,
     models_load_count: AtomicUsize,
     status: Arc<Mutex<SessionStatusPayload>>,
@@ -343,15 +450,48 @@ pub struct SessionController {
 
 impl SessionController {
     pub fn new(provider: Arc<dyn AudioDeviceProvider>, models_dir: PathBuf) -> Self {
+        let default_temp = std::env::temp_dir()
+            .join("tinycaptions")
+            .join("session-audio");
+        Self::with_temp_audio_dir(provider, models_dir, default_temp)
+    }
+
+    pub fn with_temp_audio_dir(
+        provider: Arc<dyn AudioDeviceProvider>,
+        models_dir: PathBuf,
+        temp_audio_dir: PathBuf,
+    ) -> Self {
         Self {
             provider,
             models_dir,
+            temp_audio_dir,
+            active_temp_dir: Arc::new(Mutex::new(None)),
             shared_models: Mutex::new(None),
             models_load_count: AtomicUsize::new(0),
             status: Arc::new(Mutex::new(SessionStatusPayload::default())),
             applied_context_words: Mutex::new(Vec::new()),
             transcript: Arc::new(Mutex::new(TranscriptState::default())),
             active: Mutex::new(ActiveSlot::Idle),
+        }
+    }
+
+    /// Removes stale crash-leftover temporary Session audio files from the
+    /// app-owned temporary directory without touching any active Session.
+    pub fn cleanup_stale_temp_audio(&self) {
+        let active_dir = self.active_temp_dir.lock().unwrap().clone();
+        let Ok(entries) = fs::read_dir(&self.temp_audio_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if active_dir.as_deref() == Some(path.as_path()) {
+                continue;
+            }
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
         }
     }
 
@@ -389,6 +529,7 @@ impl SessionController {
     fn open_channel(
         &self,
         context: &SessionContext,
+        temp_audio_dir: Option<&Path>,
         channel: &mut Channel,
         source_name: &str,
         offset_secs: f32,
@@ -424,6 +565,33 @@ impl SessionController {
             }),
         )?;
 
+        let mut recorder = None;
+        if context.record_audio && channel.audio_error.is_none() {
+            if let Some(dir) = temp_audio_dir {
+                let file_name = channel.temp_file_name();
+                let path = channel
+                    .audio_file_path
+                    .get_or_insert_with(|| dir.join(file_name))
+                    .clone();
+                match F32FileWriter::open_append(&path) {
+                    Ok(writer) => {
+                        let target_offset_samples =
+                            (offset_secs.max(0.0) * ARCHIVE_SAMPLE_RATE as f32).round() as u64;
+                        let pending_silence_samples =
+                            target_offset_samples.saturating_sub(channel.written_samples);
+                        recorder = Some(ChannelAudioRecorder {
+                            writer,
+                            written_samples: channel.written_samples,
+                            pending_silence_samples,
+                        });
+                    }
+                    Err(err) => {
+                        channel.audio_error = Some(err);
+                    }
+                }
+            }
+        }
+
         let origin = self
             .transcript
             .lock()
@@ -432,9 +600,9 @@ impl SessionController {
         let transcript_ref = Arc::clone(&self.transcript);
         let models = Arc::clone(&context.models);
         let context_words = context.context_words.clone();
-        let record_audio = context.record_audio;
         let on_transcript = Arc::clone(&context.on_transcript);
         let level_tracker = context.level_tracker.clone();
+        let initial_written_samples = channel.written_samples;
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
 
         let worker_join = thread::Builder::new()
@@ -452,7 +620,10 @@ impl SessionController {
                         let _ = init_tx.send(Err(format!(
                             "Failed to create TinyASR English session: {e}"
                         )));
-                        return Vec::new();
+                        return WorkerAudioOutcome {
+                            written_samples: initial_written_samples,
+                            audio_error: None,
+                        };
                     }
                 };
                 if !context_words.is_empty() {
@@ -463,7 +634,8 @@ impl SessionController {
                 let _ = init_tx.send(Ok(()));
 
                 let mut resampler: Option<StreamingResampler> = None;
-                let mut recorded_pcm: Vec<f32> = Vec::new();
+                let mut audio_error: Option<String> = None;
+                let mut written_samples = initial_written_samples;
 
                 while let Ok(msg) = worker_rx.recv() {
                     match msg {
@@ -478,8 +650,13 @@ impl SessionController {
                             if let Some(ref tracker) = level_tracker {
                                 tracker.update_from_pcm(speaker, &pcm_16k);
                             }
-                            if record_audio {
-                                recorded_pcm.extend_from_slice(&pcm_16k);
+                            if let Some(rec) = recorder.as_mut() {
+                                if let Err(err) = rec.write_chunk(&pcm_16k) {
+                                    audio_error = Some(err);
+                                    recorder = None;
+                                } else {
+                                    written_samples = rec.written_samples;
+                                }
                             }
                             let events = session.push(&pcm_16k);
                             apply_and_emit_events(&transcript_ref, origin, events, &on_transcript);
@@ -496,7 +673,20 @@ impl SessionController {
                         }
                     }
                 }
-                recorded_pcm
+
+                if let Some(rec) = recorder {
+                    match rec.finish() {
+                        Ok(total) => written_samples = total,
+                        Err(err) => {
+                            audio_error.get_or_insert(err);
+                        }
+                    }
+                }
+
+                WorkerAudioOutcome {
+                    written_samples,
+                    audio_error,
+                }
             })
             .map_err(|e| format!("Failed to spawn ASR worker thread: {e}"))?;
 
@@ -514,7 +704,6 @@ impl SessionController {
             capture_handle: Some(capture_handle),
             worker_tx,
             worker_join,
-            offset_secs,
         });
         Ok(())
     }
@@ -662,11 +851,21 @@ impl SessionController {
         *self.transcript.lock().unwrap() = TranscriptState::default();
         on_transcript(TranscriptUpdatePayload::default());
 
+        let record_audio = archive_dir.is_some() && request.save_audio_wav;
+        let (temp_audio_dir, audio_error) = if record_audio {
+            match SessionTempDir::create(&self.temp_audio_dir, Arc::clone(&self.active_temp_dir)) {
+                Ok(dir) => (Some(dir), None),
+                Err(err) => (None, Some(err)),
+            }
+        } else {
+            (None, None)
+        };
+
         let mut session = ActiveSession {
             context: SessionContext {
                 models,
                 context_words,
-                record_audio: archive_dir.is_some() && request.save_audio_wav,
+                record_audio,
                 started: Instant::now(),
                 on_transcript,
                 on_status: Arc::clone(on_status),
@@ -676,10 +875,22 @@ impl SessionController {
             local: Channel::new(Speaker::You),
             started_at: Local::now(),
             archive_dir,
+            temp_audio_dir,
+            audio_error,
         };
-        self.open_channel(&session.context, &mut session.remote, remote_source, 0.0)?;
+        let temp_path = session.temp_audio_dir.as_ref().map(SessionTempDir::path);
+        self.open_channel(
+            &session.context,
+            temp_path,
+            &mut session.remote,
+            remote_source,
+            0.0,
+        )?;
         if let Some(name) = local_source.as_deref() {
-            if let Err(err) = self.open_channel(&session.context, &mut session.local, name, 0.0) {
+            let temp_path = session.temp_audio_dir.as_ref().map(SessionTempDir::path);
+            if let Err(err) =
+                self.open_channel(&session.context, temp_path, &mut session.local, name, 0.0)
+            {
                 session.close();
                 return Err(err);
             }
@@ -709,8 +920,13 @@ impl SessionController {
             }
         };
 
+        let temp_path = session
+            .temp_audio_dir
+            .as_ref()
+            .map(|d| d.path().to_path_buf());
         let remote_result = self.switch_channel(
             &session.context,
+            temp_path.as_deref(),
             &mut session.remote,
             Some(remote_source.to_string()),
         );
@@ -718,9 +934,14 @@ impl SessionController {
             .then(|| self.resolve_local_source(local_source, remote_source))
             .transpose()
         {
-            Ok(wanted) => self.switch_channel(&session.context, &mut session.local, wanted),
+            Ok(wanted) => self.switch_channel(
+                &session.context,
+                temp_path.as_deref(),
+                &mut session.local,
+                wanted,
+            ),
             Err(err) => self
-                .switch_channel(&session.context, &mut session.local, None)
+                .switch_channel(&session.context, temp_path.as_deref(), &mut session.local, None)
                 .and(Err(err)),
         };
 
@@ -741,6 +962,7 @@ impl SessionController {
     fn switch_channel(
         &self,
         context: &SessionContext,
+        temp_audio_dir: Option<&Path>,
         channel: &mut Channel,
         wanted: Option<String>,
     ) -> Result<(), String> {
@@ -754,7 +976,7 @@ impl SessionController {
         match wanted {
             Some(name) => {
                 let offset_secs = context.started.elapsed().as_secs_f32();
-                self.open_channel(context, channel, &name, offset_secs)
+                self.open_channel(context, temp_audio_dir, channel, &name, offset_secs)
             }
             None => Ok(()),
         }
@@ -788,27 +1010,64 @@ impl SessionController {
         session.close();
 
         let turns = self.transcript.lock().unwrap().turns().to_vec();
+        let mut recorded_audio_error = session
+            .audio_error
+            .take()
+            .or_else(|| session.remote.audio_error.take())
+            .or_else(|| session.local.audio_error.take());
+
         let archived = match &session.archive_dir {
-            Some(root) => write_session_archive(ArchiveInput {
-                archive_root: root,
-                started_at: session.started_at,
-                ended_at: Local::now(),
-                language: LANGUAGE_EN,
-                remote_source: session.remote.source.as_deref(),
-                local_source: session.local.source.as_deref(),
-                turns: &turns,
-                save_audio_wav: session.context.record_audio,
-                remote_pcm_16k: &session.remote.recorded_pcm_16k,
-                local_pcm_16k: &session.local.recorded_pcm_16k,
-            }),
+            Some(root) => {
+                let mut remote_reader = None;
+                let mut local_reader = None;
+                if session.context.record_audio && recorded_audio_error.is_none() {
+                    match session.remote.open_audio_reader() {
+                        Ok(r) => remote_reader = r,
+                        Err(err) => recorded_audio_error = Some(err),
+                    }
+                    if recorded_audio_error.is_none() {
+                        match session.local.open_audio_reader() {
+                            Ok(l) => local_reader = l,
+                            Err(err) => recorded_audio_error = Some(err),
+                        }
+                    }
+                }
+                let save_audio_wav =
+                    session.context.record_audio && recorded_audio_error.is_none();
+                write_session_archive(ArchiveInput {
+                    archive_root: root,
+                    started_at: session.started_at,
+                    ended_at: Local::now(),
+                    language: LANGUAGE_EN,
+                    remote_source: session.remote.source.as_deref(),
+                    local_source: session.local.source.as_deref(),
+                    turns: &turns,
+                    save_audio_wav,
+                    remote_audio: remote_reader
+                        .as_mut()
+                        .map(|r| r as &mut dyn PcmSampleReader),
+                    local_audio: local_reader
+                        .as_mut()
+                        .map(|l| l as &mut dyn PcmSampleReader),
+                })
+            }
             None => Ok(None),
         };
 
-        let (last_archive, archive_error) = match archived {
-            Ok(archive) => (archive, None),
-            Err(err) => (None, Some(err)),
+        // Always delete temporary Session audio before publishing Stop status
+        drop(session);
+
+        let (last_archive, archive_error, wav_error) = match archived {
+            Ok(Some(outcome)) => (Some(outcome.info), None, outcome.audio_error),
+            Ok(None) => (None, None, None),
+            Err(err) => (None, Some(err), None),
         };
-        let errors: Vec<String> = failure.into_iter().chain(archive_error).collect();
+        let audio_error = recorded_audio_error.or(wav_error);
+        let errors: Vec<String> = failure
+            .into_iter()
+            .chain(archive_error)
+            .chain(audio_error)
+            .collect();
         let error = (!errors.is_empty()).then(|| errors.join(" "));
         self.publish_status(
             SessionStatusPayload {
